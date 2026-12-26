@@ -6,6 +6,12 @@ All notable changes to `use-lane` are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- **`updateAll` takes a typed prefix.** `laneKey<Task[]>(["tasks"])` says what every
+  key under the prefix holds, and `updateAll` now checks its updater against that.
+  Passing a typed key with an updater for another type is a type error.
+
 ### Fixed
 
 - **A reader suspended on its first load no longer waits for a load its key has
@@ -63,6 +69,15 @@ All notable changes to `use-lane` are documented here. The format is based on
   3.2 kB (measured 3.18 kB), `LaneProvider` + `useLane` from 4.45 kB to 4.7 kB
   (4.63 kB), everything from 6.01 kB to 6.2 kB (6.13 kB). The first three
   fixes above account for the growth.
+
+### Documentation
+
+- **Three mistakes added to the guide**: reads in one component that wait for each
+  other, publishing overlapping saves in the order they arrive, and
+  `onlyIf: "settled"` after a mutation.
+
+- The README's size figures were out of date. `LaneProvider` + `useLane` is 4.6 kB,
+  not 3.8 kB, and everything is 6.1 kB, not 5.4 kB.
 
 ## [0.10.0] - 2026-11-27
 

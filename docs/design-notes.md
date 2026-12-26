@@ -33,15 +33,19 @@ not in an external store read during render. That single choice is what makes
 updates transition-native: when an entry is invalidated, set, or refetched, the
 hook swaps the promise inside `startTransition`, so React keeps rendering the
 last value until the next one resolves, then commits. The previous screen stays
-mounted and interactive — no fallback flash, no tearing.
+mounted and interactive, with no fallback flash. Readers of one key converge
+together; [Cross-reader consistency](./consistency.md) has the one arrangement
+where they can disagree.
 
 Because the data lives in React state, this is not a bespoke `keepPreviousData`
 flag like a query cache needs; it is the same transition model the rest of the
 app already uses. Callers compose it directly: wrap a filter change in
 `startTransition`, or derive the key and loader from a `useDeferredValue` input,
 and deferred behavior falls out for free. Background revalidations (focus, mount,
-polling, reconnect) run on a separate transition surfaced as `isBackgroundPending`,
-so automatic refreshes use a different pending channel from an interaction.
+polling, reconnect) are surfaced separately as `isBackgroundPending`, so automatic
+refreshes use a different pending channel from an interaction. Only the flag is
+separate: React still commits them [together with any other pending
+transition](./consistency.md#what-holds).
 Mount revalidation defers the entire invalidation to a separate task: React's
 popstate synchronous attempt can otherwise commit a fallback even for work
 scheduled in a transition. Delaying only the promise update leaves the cache

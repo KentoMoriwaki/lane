@@ -24,6 +24,7 @@ import type {
   LaneSnapshot,
   LaneGatedResult,
   LaneKeyOf,
+  LaneScope,
   LaneLoader,
   LaneRead,
   LaneReadSpec,
@@ -540,6 +541,23 @@ function typeExpectations(lane: Lane): void {
   >();
   // @ts-expect-error — the key says Task.
   lane.set(taskKeys.detail(task.id), { title: "no id" });
+
+  // A typed prefix says what every key under it holds.
+  const taskLists = laneKey<Task[]>(["tasks"]);
+  expectTypeOf(
+    lane.updateAll(taskLists, (list) => {
+      expectTypeOf(list).toEqualTypeOf<Task[]>();
+      return list;
+    }),
+  ).toEqualTypeOf<Promise<LaneRead<Task[]>>[]>();
+  // @ts-expect-error — the prefix says Task[].
+  lane.updateAll(taskLists, (list: Task) => list);
+  // @ts-expect-error — and an explicit type does not override it.
+  lane.updateAll<Task>(taskLists, (list) => list);
+  // Everything else is the caller's word, a scope held in a variable included.
+  const scope: LaneScope = () => true;
+  lane.updateAll<Task[]>(scope as LaneScope, (list) => list);
+  lane.updateAll<Task[]>(["tasks"], (list) => list);
 
   // A read can be built on an already-typed key; what it hands back is tagged
   // from its own loader either way.

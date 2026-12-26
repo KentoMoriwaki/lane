@@ -67,6 +67,32 @@ function Profile({ id }: { id: string }) {
 No `useState`, no `useEffect`, no `.then`. (Also don't make the component `async`
 or `await` the promise in the body — `use(promise)` is the read.)
 
+### Reads that wait for each other
+
+A `use()` that suspends ends the render there. Nothing below it runs, including
+the reads on the next lines, so each starts only when the one above has come back.
+
+**Don't** unwrap a read before the next one has started:
+
+```tsx
+const user = use(useLane(userLanes.current()).promise).data;
+const projects = use(useLane(projectLanes.list()).promise).data; // starts after `user`
+```
+
+**Do** call every hook first, then unwrap:
+
+```tsx
+const userRead = useLane(userLanes.current());
+const projectsRead = useLane(projectLanes.list());
+
+const user = use(userRead.promise).data;
+const projects = use(projectsRead.promise).data;
+```
+
+Reads that depend on each other's data have no such order to choose. Load those
+together in one loader, or start the second with `lane.prefetch` where its key is
+first known.
+
 ### "But I need a loading / error state"
 
 You have them — they live in React, not in your component's state:
@@ -627,6 +653,53 @@ lane.invalidate(["user", id]);      // re-read the affected key in a transition
 There is **no `useMutation`** by design — the mutation call and form state are
 React's job; Lane only re-points the promise. See
 [mutation convergence](./api-reference.md).
+
+### Publishing responses in the order they arrive
+
+Two saves of one entity can be answered out of order, and a `set` per response
+keeps whichever came last. Lane does not know which value is newer. The entity
+usually does.
+
+**Don't** publish a response unconditionally when saves can overlap:
+
+```tsx
+const task = await updateTask(id, patch);
+lane.set(taskLanes.detail(id).key, task); // an older answer may land on a newer one
+```
+
+**Do** compare versions in an `update`:
+
+```tsx
+const task = await updateTask(id, patch);
+lane.update(taskLanes.detail(id).key, (held) =>
+  held.updatedAt > task.updatedAt ? held : task,
+);
+```
+
+Handing back the value it was given leaves the key untouched. A read still in
+flight is compared too, since `update` waits for it. Where saves cannot overlap,
+because the button is disabled or the form waits for its action, `set` is fine.
+
+### Skipping a read in flight after a mutation
+
+`onlyIf: "settled"` leaves a read that is still loading alone. That suits a poll,
+where the read in flight is as good as a new one.
+
+**Don't** use it for what a mutation made stale:
+
+```tsx
+await updateTask(id, patch);
+lane.invalidate(insightLanes.summary().key, { onlyIf: "settled" });
+```
+
+A read that started before the write may have been answered before it as well. It
+is kept, and nothing asks again.
+
+**Do** invalidate unconditionally:
+
+```tsx
+lane.invalidate(insightLanes.summary().key);
+```
 
 ### `set` is not optimistic UI
 

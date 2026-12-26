@@ -32,6 +32,16 @@ knows, so a reader that had to work it out after the fact could report
 `isBackgroundPending` where its siblings report `isInvalidationPending`. None of
 them has to.
 
+**Refreshes that overlap appear together.** React commits all pending transitions
+as one batch, whichever event or component they came from, and a background refresh
+is one of them. A list and a count refreshed on focus change in the same frame, when
+the slower has loaded. The cost is that a slow refresh delays every other
+transition until it is done, such as a `set` on another key or a tab switch in
+`startTransition`. `background: true` changes which pending flag is set, not this.
+Updates outside a transition are not delayed. If one key is too slow to wait for,
+turn off its automatic refetches (`refetchOnFocus`, `refetchOnMount`,
+`refetchOnReconnect`).
+
 **An uncommitted mount is never pinned to a superseded promise.** A suspended
 fiber has not committed, so React re-runs its `useState` initializer on every
 retry, and whatever the store holds at the last retry is what renders. The retry

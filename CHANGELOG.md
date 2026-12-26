@@ -32,6 +32,13 @@ All notable changes to `use-lane` are documented here. The format is based on
   - An updater that failed also rejected every `update` queued behind it. Those
     now run on the value before it.
 
+- **An `update` that changes nothing no longer counts as a write.** An `updateAll`
+  over a family of lists made readers of the lists it left alone pending, cleared
+  the `error` beside their data, and marked old data as fresh, so the next stale
+  refetch was skipped. An updater whose result equals the value it was given is
+  now a no-op on a settled key. One that changes the value in place and returns it
+  is too; return a new object.
+
 - **A reader waiting on an `external` key is no longer stranded when the wait is
   invalidated or removed.** The abandoned wait never settled, so the publication
   that followed could not reach a reader that had not committed yet.
@@ -48,10 +55,14 @@ All notable changes to `use-lane` are documented here. The format is based on
   of that write, as before, but is no longer the same object readers of the key
   hold.
 
+- `update` / `updateAll` run the updater during the call when the key is settled,
+  instead of a microtask later. If it returns a value rather than a promise, the
+  key holds the result as soon as the call returns.
+
 - Raised the size budgets: `store without React (design guard)` from 2.93 kB to
-  3.2 kB (measured 3.12 kB), `LaneProvider` + `useLane` from 4.45 kB to 4.7 kB
-  (4.56 kB), everything from 6.01 kB to 6.2 kB (6.07 kB). The first two fixes
-  above account for the growth.
+  3.2 kB (measured 3.18 kB), `LaneProvider` + `useLane` from 4.45 kB to 4.7 kB
+  (4.63 kB), everything from 6.01 kB to 6.2 kB (6.13 kB). The first three
+  fixes above account for the growth.
 
 ## [0.10.0] - 2026-11-27
 

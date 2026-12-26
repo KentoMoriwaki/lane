@@ -39,6 +39,13 @@ All notable changes to `use-lane` are documented here. The format is based on
   now a no-op on a settled key. One that changes the value in place and returns it
   is too; return a new object.
 
+- **A background refresh no longer holds back anything else.** A focus, mount, or
+  reconnect refetch, or an `invalidate` with `background: true`, put its pending
+  promise in a transition, and React commits transitions of one event together. A
+  value `set` beside it appeared only when the refetch was done, and a save that was
+  running when the window regained focus stayed pending just as long. Readers now
+  keep their value and start the transition once the refetch has settled.
+
 - **A reader waiting on an `external` key is no longer stranded when the wait is
   invalidated or removed.** The abandoned wait never settled, so the publication
   that followed could not reach a reader that had not committed yet.
@@ -59,10 +66,15 @@ All notable changes to `use-lane` are documented here. The format is based on
   instead of a microtask later. If it returns a value rather than a promise, the
   key holds the result as soon as the call returns.
 
+- Background refreshes of different keys land as each one arrives. Those started in
+  the same event used to appear together, with the slowest. A `startTransition`
+  around `invalidate(key, { background: true })` no longer stays pending until the
+  key has converged; leave `background` out for that.
+
 - Raised the size budgets: `store without React (design guard)` from 2.93 kB to
-  3.2 kB (measured 3.18 kB), `LaneProvider` + `useLane` from 4.45 kB to 4.7 kB
-  (4.63 kB), everything from 6.01 kB to 6.2 kB (6.13 kB). The first three
-  fixes above account for the growth.
+  3.2 kB (measured 3.18 kB), `LaneProvider` + `useLane` from 4.45 kB to 4.8 kB
+  (4.69 kB), everything from 6.01 kB to 6.4 kB (6.25 kB). The first four fixes
+  above account for the growth.
 
 ## [0.10.0] - 2026-11-27
 

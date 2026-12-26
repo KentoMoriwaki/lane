@@ -40,8 +40,15 @@ flag like a query cache needs; it is the same transition model the rest of the
 app already uses. Callers compose it directly: wrap a filter change in
 `startTransition`, or derive the key and loader from a `useDeferredValue` input,
 and deferred behavior falls out for free. Background revalidations (focus, mount,
-polling, reconnect) run on a separate transition surfaced as `isBackgroundPending`,
-so automatic refreshes use a different pending channel from an interaction.
+polling, reconnect) are surfaced as `isBackgroundPending`, so automatic refreshes
+use a different pending channel from an interaction. They also enter a transition
+only once their promise has settled. A transition that suspends holds back the ones
+that share its React lane, and React puts every transition of one event, and every
+transition started while an async action runs, on the same lane. Waiting outside
+is what keeps a focus refetch from holding a save's pending state for as long as
+the refetch takes. Delaying the transition by a task instead was measured and
+dropped: it loses to any work React already has queued, and does nothing about a
+running action.
 Mount revalidation defers the entire invalidation to a separate task: React's
 popstate synchronous attempt can otherwise commit a fallback even for work
 scheduled in a transition. Delaying only the promise update leaves the cache
@@ -560,10 +567,10 @@ promises that settle late are ignored by comparing cache-object identity.
 whole rather than shaken statement-by-statement out of a shared bundle. Two
 numbers follow from that, and they are the ones `size-limit` holds in CI —
 minified, Brotli-compressed, `react` / `react-dom` external. The typical
-`LaneProvider` + `useLane` import is about **4.63 kB**, and importing *every*
-export is about **6.13 kB**. The corresponding budgets are 4.7 / 6.2 kB, and the
-store-only guard is 3.2 kB; keeping what a failed write replaced is what last
-moved them.
+`LaneProvider` + `useLane` import is about **4.69 kB**, and importing *every*
+export is about **6.25 kB**. The corresponding budgets are 4.8 / 6.4 kB, and the
+store-only guard is 3.2 kB; keeping background refreshes out of pending transitions
+is what last moved them.
 
 ## Design bias
 

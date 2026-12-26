@@ -1640,10 +1640,15 @@ type LaneInvalidateOptions = {
   on screen. It is the blunt companion to [`LaneReadError`](#lanereaderror)'s
   `key` — one boundary catches one throw, so a subtree with several failed keys
   needs a way to say "retry what is broken" without naming any of them.
-- `background: true` → converge through the **background** transition
-  (`isBackgroundPending`) instead of the default explicit one
-  (`isInvalidationPending`). Use it for automatic refreshes so they don't read as a
-  user-driven invalidation — see [Polling](#polling).
+- `background: true` → refresh **beside** what the readers show: they keep their
+  value until the new one has loaded, and only then swap it in, with
+  `isBackgroundPending` on instead of `isInvalidationPending`. The default converges
+  with the caller, so a value you `set` in the same event waits for the slowest
+  re-read; a background refresh [holds nothing
+  back](./consistency.md#a-background-refresh-holds-nothing-back). Use it for
+  automatic refreshes ([Polling](#polling)) and for what merely derives from a
+  mutation, like a counter. The caller's own `startTransition` does not wait for it
+  either.
 
 ### Polling
 

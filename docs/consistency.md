@@ -32,6 +32,17 @@ knows, so a reader that had to work it out after the fact could report
 `isBackgroundPending` where its siblings report `isInvalidationPending`. None of
 them has to.
 
+<a id="a-background-refresh-holds-nothing-back"></a>
+**A background refresh holds nothing back.** Transitions started in one event
+commit together, and so does everything inside a running async action, so a reader
+that suspends on a slow read delays the rest. For `invalidate` that is the point:
+the reader converges with the caller. A focus, mount, or reconnect refetch and
+`invalidate(key, { background: true })` are not part of what the caller is doing,
+so the reader keeps the promise it shows and starts its transition only once the
+new one has settled. Readers of one key still land in a single commit. Different
+keys land as each arrives, so a list and a count that derives from it can disagree
+for as long as the count takes to load.
+
 **An uncommitted mount is never pinned to a superseded promise.** A suspended
 fiber has not committed, so React re-runs its `useState` initializer on every
 retry, and whatever the store holds at the last retry is what renders. The retry
@@ -102,7 +113,9 @@ onClick={() => {
 ```
 
 React now holds the previous screen until the whole thing can commit, and
-everything lands together. **This alone removes both entry points.** Urgent
+everything lands together. If the new task should not wait for the activity feed
+at all, pass `{ background: true }` to that `invalidate`: it then leaves the
+transition alone, and condition 3 with it. **This alone removes both entry points.** Urgent
 updates that don't cause a read of the key are irrelevant — the rule is about
 splitting *one key's* update across priorities, not about avoiding urgent
 updates.

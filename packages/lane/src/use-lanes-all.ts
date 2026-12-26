@@ -9,7 +9,7 @@ import {
   useTransition,
 } from "react";
 import { invalidateEntry, readOrCreate, subscribeLane } from "./core";
-import type { LaneReadOptions } from "./core";
+import type { LaneInvalidationSource, LaneReadOptions } from "./core";
 import { serializeKey } from "./keys";
 import { useLaneContext } from "./provider";
 import { revalidateOptions, toReadOptions } from "./read-options";
@@ -94,15 +94,45 @@ export function useLanesAll(
     setBuiltFrom(descriptors);
   }
 
+  // The last aggregate decided on, for a background refresh to find out whether
+  // it still is when it settles.
+  const latestRef = useRef(promise);
+
+  const onRefreshed = useEffectEvent(
+    (target: BatchDescriptor[], next: typeof promise) => {
+      if (target === descriptors && latestRef.current === next) {
+        startTransition(() => setAggregate(next));
+      }
+    },
+  );
+
   // Only invalidated members re-fetch: `readOrCreate` reuses cached promises.
-  const refresh = useEffectEvent((urgent: boolean) => {
-    const apply = () =>
-      setAggregate(computeAggregate(lane, descriptors, options, loaderMeta));
-    if (urgent) {
-      apply();
+  const recompute = () =>
+    (latestRef.current = computeAggregate(
+      lane,
+      descriptors,
+      options,
+      loaderMeta,
+    ));
+
+  const refresh = useEffectEvent((source: LaneInvalidationSource) => {
+    const next = recompute();
+
+    // Adopted once settled, so it holds nothing back (see use-lane.ts).
+    if (source === "background") {
+      const land = () => {
+        onRefreshed(descriptors, next);
+      };
+      next.then(land, land);
       return;
     }
-    startTransition(apply);
+
+    startTransition(() => setAggregate(next));
+  });
+
+  // Urgent, unlike the rest: a removed value must not stay on screen.
+  const replace = useEffectEvent(() => {
+    setAggregate(recompute());
   });
 
   // Triggers read the latest options at fire time, so toggling a flag never
@@ -163,10 +193,17 @@ export function useLanesAll(
         keyId,
         subscribeLane(lane, keyId, descriptor.key, {
           gcTime: () => gcTime,
-          onInvalidate: () => refresh(false),
-          onRemove: () => refresh(true),
+          onInvalidate: (_, source) => refresh(source),
+          onRemove: () => replace(),
         }),
       );
+    }
+
+    // Catch up on invalidations that landed before a new key subscribed
+    // (e.g. while an initial read kept the batch suspended). Before the triggers
+    // below: what those start is a background refresh, and must stay one.
+    if (added.size > 0) {
+      refresh("transition");
     }
 
     // Per *member*, not per key: the trigger is a member's own option while
@@ -175,12 +212,6 @@ export function useLanesAll(
       if (added.has(descriptor.keyId)) {
         mountRefetch(descriptor);
       }
-    }
-
-    // Catch up on invalidations that landed before a new key subscribed
-    // (e.g. while an initial read kept the batch suspended).
-    if (added.size > 0) {
-      refresh(false);
     }
   }, [descriptors, lane]);
 

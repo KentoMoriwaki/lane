@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  startTransition as startDetachedTransition,
   use,
   useCallback,
   useEffect,
@@ -108,7 +109,9 @@ export function useLane<T, C = T>(
     read.fallback as LaneReadOptions["fallback"],
   );
   const [isInvalidationPending, startTransition] = useTransition();
-  const [isBackgroundPending, startBackgroundTransition] = useTransition();
+  // The background refresh this reader is waiting for beside the value it shows
+  // — not in a transition, see `onInvalidate`.
+  const [refreshing, setRefreshing] = useState<Promise<LaneRead<T>>>();
   // The publication this render happens under (nearest LaneHydration boundary,
   // or `undefined` outside one); a republish is a new source like a new key.
   // Read conditionally (`use`, which React allows conditionally) so a
@@ -127,7 +130,8 @@ export function useLane<T, C = T>(
   );
   // The promise this reader has *adopted* — the last one it decided on, whether
   // or not React has committed it yet. State can't answer that (a transition's
-  // update isn't visible until it renders), and the reveal reconciliation below
+  // update isn't visible until it renders, and a background refresh is not in
+  // `promise` until it has settled), and the reveal reconciliation below
   // must not "correct" a divergence a transition is already converging — that
   // would pre-empt it into a fallback. Written from effects only; a render's own
   // decision is answered by the committed `promise`, so the reconciliation
@@ -137,6 +141,7 @@ export function useLane<T, C = T>(
   const adopt = (next: Promise<LaneRead<T>> | undefined) => {
     adoptedRef.current = next;
     setPromise(next);
+    setRefreshing(undefined);
   };
 
   // State, not a ref: a transition that suspends throws its render away, so the
@@ -183,11 +188,29 @@ export function useLane<T, C = T>(
 
     setPrevSource({ enabled, hydration: hydrationSource, key: nextKey, keyId, lane });
     setPromise(nextPromise);
+    setRefreshing(undefined);
   }
 
   // The reactive form of the key for effects: one object identity per key, so
   // effects re-run when the key changes and stay put across a republication.
   const sourceKey = prevSource.key;
+
+  const onRefreshed = useEffectEvent((
+    targetLane: Lane,
+    targetKeyId: string,
+    next: Promise<LaneRead<T>>,
+  ) => {
+    // Unless the reader has moved to another key, or the key to another promise.
+    if (
+      lane === targetLane &&
+      keyId === targetKeyId &&
+      adoptedRef.current === next
+    ) {
+      startDetachedTransition(() => {
+        adopt(next);
+      });
+    }
+  });
 
   const onInvalidate = useEffectEvent((
     targetLane: Lane,
@@ -201,16 +224,35 @@ export function useLane<T, C = T>(
       return;
     }
 
-    const updatePromise = () => {
-      adopt(readOrCreate(targetLane, targetKeyId, targetKey, loader, readOptions));
-    };
+    const next = readOrCreate(
+      targetLane,
+      targetKeyId,
+      targetKey,
+      loader,
+      readOptions,
+    );
 
+    // A transition on a pending promise holds back everything that shares its
+    // React lane until the promise settles: a `set` from the same event, and
+    // every update of an async action that happens to be running. A caller who
+    // invalidates asked for that — converge together. Nobody asked for a
+    // background refresh, so it holds nothing: the reader keeps the promise it
+    // shows, and the transition starts once there is something to show. Readers
+    // of one key still land in one commit, their callbacks being on one promise.
     if (source === "background") {
-      startBackgroundTransition(updatePromise);
+      const land = () => {
+        onRefreshed(targetLane, targetKeyId, next);
+      };
+
+      adoptedRef.current = next;
+      setRefreshing(next);
+      next.then(land, land);
       return;
     }
 
-    startTransition(updatePromise);
+    startTransition(() => {
+      adopt(next);
+    });
   });
 
   const onRemove = useEffectEvent((
@@ -493,7 +535,7 @@ export function useLane<T, C = T>(
 
   return {
     invalidate,
-    isBackgroundPending,
+    isBackgroundPending: refreshing !== undefined,
     isInvalidationPending,
     promise: effectivePromise,
     startInvalidationTransition,

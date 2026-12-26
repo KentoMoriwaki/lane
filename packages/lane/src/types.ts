@@ -245,9 +245,9 @@ export type LaneInvalidateOptions = {
   /** Staleness threshold (ms) for `onlyIf: "stale"`; the read's by default. */
   staleTime?: number;
   /**
-   * Converge through the background transition (`isBackgroundPending`)
-   * instead of the default explicit one (`isInvalidationPending`) — for
-   * automatic refreshes such as a self-scheduled poll.
+   * Refresh beside the value on screen (`isBackgroundPending`) instead of
+   * converging with the caller (`isInvalidationPending`), so nothing waits for
+   * it — for automatic refreshes such as a self-scheduled poll.
    */
   background?: boolean;
 };

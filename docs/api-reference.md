@@ -1700,7 +1700,8 @@ Publish an authoritative value (or promise) to an exact key, then notify
 subscribers. Use it for server-confirmed data already in hand — e.g. a create or
 update response — so consumers do not re-fetch. Aborts any in-flight read for the
 key. Returns a promise for this write: given a promise, it settles when that one
-does, even if the key has moved on by then.
+does, even if the key has moved on by then. A promise that rejects leaves the key
+with [what the write replaced](#stale-on-error).
 
 ```ts
 const saved = await updateTask(id, input);
@@ -1733,7 +1734,10 @@ collected publication.
 Derive the next value from the current one. Fulfilled entries update
 immediately; pending entries chain the updater onto the in-flight promise;
 rejected or missing entries are left unchanged (`update` returns `undefined`).
-`update` adopts the in-flight result, so it does **not** abort the read.
+`update` adopts the in-flight result, so it does **not** abort the read. An
+updater that throws or rejects is skipped: updates queued behind it run on the
+value it was given, and if it was the last one the key keeps that value, with the
+failure as [`error`](#lanereadt).
 
 ```ts
 type LaneUpdater<T> = (current: T, entry: LaneEntryInfo) => T | Promise<T>;
@@ -2062,6 +2066,13 @@ adds an ask for a payload already in flight.
   still treat the data as old and retry. Only a load with nothing to serve — no
   previous value, and no [`fallback`](#fallback--what-a-read-serves-when-its-load-fails)
   that returned one — rejects the promise and reaches the Error Boundary.
+- **A failed write keeps what it replaced.** When a `set(key, promise)` or an
+  `update` fails, the key goes back to the read the write took the place of, with
+  the failure as `error`. That includes an earlier write that was still in flight,
+  so a failed `loadMore` queued behind another keeps the page that arrived. It
+  holds on a [published](#external--a-read-the-owner-publishes) key too, where a
+  failed *load* has nothing to fall back to. A load in flight does not count: the
+  `set` aborted it.
 - **The last fulfilled value.** One value per entry backs both the fallback
   above and the [`current`](#uselaneread) a loader is
   handed. It outlives invalidation (which clears the cached promise, not the

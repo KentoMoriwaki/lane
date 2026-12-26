@@ -110,18 +110,23 @@ type LaneThenable<T> = Promise<T> & {
 };
 
 /**
- * An unsettled read has two audiences, and only one of them follows the key.
+ * An unsettled read has three audiences, and only one of them follows the key.
  *
- * Whoever called `set` / `update` is awaiting the outcome of *that* write, so
- * `own` settles with the work and nothing else. A reader wants whatever the key
- * holds — and until it commits it is subscribed to nothing: React tries a
+ * Whoever called `set` / `update` is awaiting the outcome of *that* write, so the
+ * promise it gets settles with the work and nothing else. A reader wants whatever
+ * the key holds — and until it commits it is subscribed to nothing: React tries a
  * suspended render again only when the promise it suspended on settles. So what
  * the cache hands out ({@link LanePromiseCache.promise}) is a second promise,
  * and `release` ends it the moment the key moves on, whether or not the loader
  * listened to its `signal`.
+ *
+ * The third is the next write. `base` is what it builds on, and what it leaves
+ * the key with if it fails: the outcome of this work or, when this is a write
+ * that failed, whatever *it* replaced — so one failure in a run of writes takes
+ * neither the ones before it nor the ones after it along.
  */
 type LaneInFlight = {
-  own: Promise<unknown>;
+  base: () => Promise<unknown>;
   release: (next: Promise<unknown> | undefined) => void;
 };
 
@@ -340,7 +345,14 @@ export function publishEntry<T>(
   // is stored exactly as it arrived. The store never compares it with what it
   // holds — a deep-equal publication may be an undo of something that happened
   // in between, so equality proves nothing.
-  const promise = publishEntryValue(state, entry, valueOrPromise);
+  const promise = publishEntryValue(
+    state,
+    entry,
+    valueOrPromise,
+    // A client write that fails changed nothing, so the key keeps what it had. A
+    // publication that fails is the owner's current answer for the key.
+    publication ? undefined : writeBase(entry),
+  );
 
   notifyInvalidate(entry, "transition");
 
@@ -416,7 +428,7 @@ export function readOrCreate<T, C = T>(
   // Snapshot: a publication landing before the loader runs must not change this.
   const current = entry.lastFulfilled?.value as C | undefined;
   const promise = runLoader(loader, key, controller.signal, options, current);
-  setEntryCache(state, entry, promise, { controller }, options);
+  setEntryCache(state, entry, promise, undefined, { controller }, options);
 
   if (isExternal) {
     // The cache this read just installed *is* the wait — nothing can have
@@ -730,13 +742,19 @@ function updateLaneEntry<T>(
   // Chained onto the load, not onto the promise its readers hold: once released
   // that one carries a later value, which this updater was not asked to update.
   // An external wait has no load of its own — whatever ends it is its outcome.
-  const adopted = cache.waiting ? undefined : cache.inFlight?.own;
-  const valueOrPromise = (adopted ?? promise).then((current) =>
+  const base = (cache.waiting ? undefined : cache.inFlight?.base()) ?? promise;
+  const valueOrPromise = base.then((current) =>
     updater((current as LaneRead<T>).data, info),
   );
   // The updater adopts the in-flight result, so the previous controller must
   // stay un-aborted and keeps guarding the chained cache.
-  const updated = setEntryCache(state, entry, valueOrPromise, cache);
+  const updated = setEntryCache(
+    state,
+    entry,
+    valueOrPromise,
+    base,
+    cache.settlement ? undefined : cache,
+  );
 
   tetherWrite(entry);
   notifyInvalidate(entry, "transition");
@@ -748,14 +766,30 @@ function publishEntryValue<T>(
   state: LaneState,
   entry: LaneEntry,
   valueOrPromise: LaneValue<T>,
+  replaced: Promise<unknown> | undefined,
 ): Promise<LaneRead<T>> {
   const releaseReaders = removeEntryCache(entry);
-  const promise = setEntryCache(state, entry, valueOrPromise);
+  const promise = setEntryCache(state, entry, valueOrPromise, replaced);
 
   tetherWrite(entry);
   releaseReaders();
 
   return promise;
+}
+
+/**
+ * What a `set` is about to replace: the settled read, or a write still in flight.
+ * Not a load in flight — the `set` aborts it, and waiting to see whether its
+ * loader noticed would hold back the news that the write failed.
+ */
+function writeBase(entry: LaneEntry): Promise<unknown> | undefined {
+  const cache = entry.cache;
+
+  if (cache?.inFlight) {
+    return cache.controller ? undefined : cache.inFlight.base();
+  }
+
+  return reuseCache(entry);
 }
 
 /**
@@ -951,14 +985,16 @@ function instrumentedValue<T>(value: T): Promise<T> {
 /**
  * Install a cache on the entry. Returns the promise of the work itself, for the
  * caller that started it; readers take theirs from the cache (see
- * {@link LaneInFlight}). `adopted` is the load behind the value: the read's own,
- * or the cache an `update` chained onto — still running if it was, under the
- * same controller, and with readers this cache now answers for.
+ * {@link LaneInFlight}). `replaced` is what a write goes back to if it fails (see
+ * {@link LaneInFlight.base}); a load has none. `adopted` is the load behind the
+ * value: the read's own, or the cache an `update` chained onto — still running,
+ * under the same controller, and with readers this cache now answers for.
  */
 function setEntryCache<T>(
   state: LaneState,
   entry: LaneEntry,
   valueOrPromise: LaneValue<T>,
+  replaced?: Promise<unknown>,
   adopted?: Pick<LanePromiseCache, "controller" | "inFlight">,
   options?: LaneReadOptions,
 ): Promise<LaneRead<T>> {
@@ -1011,9 +1047,30 @@ function setEntryCache<T>(
    * on genuine success and freshness keeps the original time, which is why the
    * policy lives here, not in a loader try/catch (a substitute would look like
    * success and restamp both). A cancel skips the policy and reverts silently.
+   *
+   * `kept` is the read a failed write goes back to, in place of the last
+   * fulfilled value: an external entry has no such value, and an earlier write in
+   * the same run landed without ever becoming the entry's content.
    */
-  const settleWithoutValue = (error: unknown): LaneRead<T> => {
-    const previous = entry.lastFulfilled;
+  const settleWithoutValue = (
+    error: unknown,
+    kept?: LaneRead<T>,
+  ): LaneRead<T> => {
+    // Displaced: nothing here is the entry's to settle.
+    if (entry.cache !== cache) {
+      throw error;
+    }
+
+    const previous = kept
+      ? { at: entry.lastFulfilled?.at ?? 0, value: kept.data }
+      : entry.lastFulfilled;
+
+    // Confirmed, so it becomes the last fulfilled value — unless `kept` was
+    // itself only being served.
+    if (kept && !entry.external && !("error" in kept)) {
+      entry.lastFulfilled = previous;
+      entry.revision = kept.revision;
+    }
 
     // No policy runs for an external key (nothing to fall back to) or a cancel.
     const policy =
@@ -1050,7 +1107,7 @@ function setEntryCache<T>(
       // entry is left with no cache so the next read — a retry from an error
       // boundary, a reveal — makes a fresh wait and asks again instead of
       // being handed back a rejection that has already been reported.
-      if (entry.external && entry.cache === cache) {
+      if (entry.external) {
         entry.cache = undefined;
       }
 
@@ -1075,7 +1132,8 @@ function setEntryCache<T>(
     const read = settledRead(
       entry,
       served.value as T,
-      servedEntryValue ? entry.revision : ++state.revisionCounter,
+      kept?.revision ??
+        (servedEntryValue ? entry.revision : ++state.revisionCounter),
     );
 
     // Not on a cancel: the caller asked for the stop, so every consumer that
@@ -1087,6 +1145,19 @@ function setEntryCache<T>(
 
     return read;
   };
+
+  /**
+   * A failed write leaves the key with the read it replaced. Except after a
+   * cancel, which reverts to the last fulfilled value without waiting for an
+   * earlier write it stopped too — unless the entry is external and keeps none.
+   */
+  const settleFailed = (error: unknown) =>
+    replaced && entry.cache === cache && (entry.external || !cache.cancelled)
+      ? replaced.then(
+          (kept) => settleWithoutValue(error, kept as LaneRead<T>),
+          () => settleWithoutValue(error),
+        )
+      : settleWithoutValue(error);
 
   const own: Promise<LaneRead<T>> = valueOrPromise.then(
     (value) => {
@@ -1100,7 +1171,7 @@ function setEntryCache<T>(
       // Cancelled mid-flight: a loader that ignored its `signal` still
       // resolves, and adopting the value would silently undo the cancel.
       if (cache.cancelled) {
-        return settleWithoutValue(CANCELLED);
+        return settleFailed(CANCELLED);
       }
 
       const at = elapsedNow();
@@ -1111,20 +1182,14 @@ function setEntryCache<T>(
 
       return settledRead(entry, shared);
     },
-    (error: unknown) => {
-      if (entry.cache !== cache) {
-        throw error;
-      }
-
-      return settleWithoutValue(error);
-    },
+    settleFailed,
   );
 
   const held = new Promise<unknown>((resolve, reject) => {
     own.then(resolve, reject);
 
     cache.inFlight = {
-      own,
+      base: () => (replaced ? own.catch(() => replaced) : own),
       release(next) {
         adopted?.inFlight?.release(next);
 

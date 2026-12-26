@@ -6,6 +6,20 @@ All notable changes to `use-lane` are documented here. The format is based on
 
 ## [Unreleased]
 
+### Documentation
+
+- **Switching teams or signing out swaps the lane.** The guides said to `removeAll`
+  the keys a session owns. A removed key that is on screen is read again at once
+  with the old `loaderMeta`, so the new team could keep showing the old team's
+  data. They now show one lane per session, swapped in a transition.
+
+- **A lane needs a `Suspense` boundary below it.** Without one, the first read
+  suspends before the provider commits, and React discards the lane on every
+  attempt: the fallback stays up while the requests repeat.
+
+- **The migration guide uses `invalidateAll` for prefixes.** It showed
+  `invalidate(["users"])` matching every list; `invalidate` matches one exact key.
+
 ## [0.10.0] - 2026-11-27
 
 ### Added

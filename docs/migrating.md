@@ -28,7 +28,7 @@ anti-patterns to avoid, [common mistakes](./common-mistakes.md).
 | `placeholderData` for a read that may fail | `fallback` — the read's own policy for what a failed load serves |
 | `isFetching` / `isRefetching` | `isInvalidationPending` (explicit) / `isBackgroundPending` (auto) |
 | `keepPreviousData` / `placeholderData` | **transitions** — wrap the key change, or `useDeferredValue` |
-| `invalidateQueries(key)` | `invalidate(key)` exact, `invalidate(prefix)`, or a predicate |
+| `invalidateQueries(key)` | `invalidate(key)` for one exact key; `invalidateAll(prefix)` or `invalidateAll(predicate)` for a family |
 | `setQueryData(key, v)` | `set(key, v)` — for confirmed data you already have |
 | `onMutate` optimistic patch | `useOptimistic` — local to the action, no cache write |
 | `refetchInterval` | a **userland poll** — a self-scheduled `invalidate` |
@@ -218,8 +218,8 @@ rule](./architectures.md#the-ownership-rule).)*
 
 ```tsx
 await patchUser(id, body);
-lane.invalidate(["user", id]); // re-read the exact key, in a transition
-lane.invalidate(["users"]);    // and any list read, by prefix
+lane.invalidate(["user", id]);  // re-read the exact key, in a transition
+lane.invalidateAll(["users"]);  // and every list read, by prefix
 // or publish the confirmed entity you already have:
 lane.set(["user", id], updated);
 ```

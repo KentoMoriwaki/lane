@@ -53,6 +53,13 @@ With the default `domEventSource`, the provider listens to `window` `focus`,
 source is feature-detected, so importing it off the web (Node, Ink, React Native)
 safely no-ops instead of throwing.
 
+**Put a `Suspense` boundary between the provider and what reads through it.** If
+the nearest boundary is above the provider, the first read suspends before the
+provider has committed, and React discards the lane along with the rest of that
+render. Every retry then starts with an empty lane and loads again, and nothing is
+ever shown. See
+[Creating a lane where it can be discarded](./common-mistakes.md#creating-a-lane-where-it-can-be-discarded).
+
 ### Event sources
 
 `eventSource` decides where "the app came to the foreground" and "the network
@@ -440,14 +447,27 @@ batch's.
 Two reads of one key under different `loaderMeta` **name the same entry**, and
 whichever loaded first wins. Lane will not invalidate anything when the value
 changes, because it cannot know what the value owns. So either scope what it
-owns into the key, or drop those keys when it changes:
+owns into the key, or give each value a lane of its own and change both together:
 
-```ts
-// On a team switch — the keys omit teamId, so they must be dropped explicitly.
-for (const scope of [["tasks"], ["projects"], ["insights"]]) {
-  lane.removeAll(scope);
-}
+```tsx
+// The keys omit teamId, so they only mean something inside one team's lane.
+const [team, setTeam] = useState(() => ({ id: initialTeamId, lane: createLane() }));
+
+// In a transition: the current team stays up until the next one has loaded.
+const switchTeam = (id: string) => {
+  const lane = createLane();
+  startTransition(() => setTeam({ id, lane }));
+};
+
+<LaneProvider lane={team.lane} loaderMeta={{ userId, teamId: team.id }}>
 ```
+
+Hold this state [where a suspended render cannot discard
+it](./common-mistakes.md#creating-a-lane-where-it-can-be-discarded).
+
+`removeAll` is not a substitute. A removed key that is on screen is read again at
+once, and its reader still holds the old `loaderMeta` — so the old team is asked
+again, and its answer stays in the entry after the value changes.
 
 **One declaration per app, one value per provider.** The type is program-wide
 (module augmentation), so an app has exactly one `loaderMeta` type; the *value*
@@ -1741,14 +1761,20 @@ lane.update(taskKeys.detail(id), (task) => ({ ...task, done: true }));
 
 ### `remove` / `removeAll`
 
-Drop entries that no longer belong in client state — sign out, team switch, a
-deleted selected entity. Removal is **urgent**: subscribed readers stop
-rendering the removed promise immediately (no transition).
+Drop entries that no longer belong in client state, such as a deleted entity.
+Removal is **urgent**: subscribed readers stop rendering the removed promise
+immediately (no transition).
 
 ```ts
 lane.remove(["task", id]);
-lane.removeAll(() => true); // clear everything, e.g. on sign out
+lane.removeAll(["project", projectId]); // the project and everything keyed under it
 ```
+
+A subscribed reader then reads the key again, with the loader and `loaderMeta` it
+has now. So take away what shows the entry as part of the same change, and do not
+use `removeAll` to end a session or switch teams: that asks the session being left
+for everything on screen. Swap the lane instead — see
+[the one obligation](#the-one-obligation-it-is-not-part-of-the-key).
 
 Removal drops the entry's **last fulfilled value** along with its cached promise,
 so nothing can serve the removed data back: neither

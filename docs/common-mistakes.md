@@ -250,6 +250,39 @@ live (see [key changes that
 flash](#key-changes-that-flash-filters-navigation-props)) — no extra boundary
 needed for that.
 
+### Creating a lane where it can be discarded
+
+React keeps the state of a component only once it has committed. A lane created in
+a component whose first render suspends is thrown away with that render, and so is
+the request it started.
+
+**Don't** let the nearest boundary sit above the lane:
+
+```tsx
+<Suspense fallback={<Skeleton />}>
+  <LaneProvider>      {/* created again on every attempt */}
+    <TaskPage />      {/* suspends → React retries from the boundary */}
+  </LaneProvider>
+</Suspense>
+```
+
+Every retry finds an empty lane and loads again: the fallback stays up and the
+requests repeat. `useState(createLane)` in a component of your own behaves the
+same.
+
+**Do** put a boundary below it, so the provider can commit while its readers wait:
+
+```tsx
+<LaneProvider>
+  <Suspense fallback={<Skeleton />}>
+    <TaskPage />
+  </Suspense>
+</LaneProvider>
+```
+
+A lane created in an event handler — a team switch — is safe anywhere: it arrives
+as a state update, which React keeps across retries.
+
 ## Keys & the loader
 
 The two inputs to `useLane`: the **key** that identifies a read, and the
@@ -429,8 +462,9 @@ lane.set(taskLanes.detail(task.id).key, task); // no context needed
 ```
 
 The obligation that comes with it: the meta is **not part of the key**, so nothing
-invalidates when it changes. Scope what it owns into the key, or drop those keys
-on a switch — `lane.removeAll(["tasks"])`. See
+invalidates when it changes. Scope what it owns into the key, or give each value a
+lane of its own and swap the two together in a transition. Do not reach for
+`removeAll`: keys on screen are read again with the old meta. See
 [`LaneRegister`](./api-reference.md#laneregister--what-loaders-are-handed-besides-the-key).
 
 ### Read a key once, then pass the value down

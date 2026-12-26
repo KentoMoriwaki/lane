@@ -48,10 +48,11 @@ const BOARD_REVALIDATION = {
  * the reads' own, so the loaded type is inferred from the fetcher rather than
  * restated by hand, and there is one definition to keep correct instead of two.
  *
- * Team-owned keys omit `teamId`: the active team travels in request headers, and
- * the workspace removes these keys when it changes (see `TEAM_SCOPED_KEYS`).
- * That is the standing obligation of a session that lives on the lane rather
- * than in the key — nothing invalidates on its own when the meta changes.
+ * Team-owned keys omit `teamId`: the active team travels in request headers, so
+ * these keys only mean something inside one team's lane. That is the standing
+ * obligation of a session that lives on the lane rather than in the key — no
+ * entry notices when the meta changes — and `ClientWorkspaceProvider` meets it
+ * by giving every team a lane of its own.
  */
 export const workspaceReads = {
   currentUser: () =>
@@ -121,17 +122,3 @@ export const workspaceReads = {
       staleTime: 5_000,
     }),
 };
-
-/**
- * The key families that belong to the active team and are removed when it
- * changes. Prefix *scopes*, not keys — they name a family of entries rather than
- * one, so they carry no type and belong to no single read.
- */
-export const TEAM_SCOPED_KEYS = [
-  ["tasks"],
-  ["task"],
-  ["projects"],
-  ["labels"],
-  ["members"],
-  ["insights"],
-] as const;

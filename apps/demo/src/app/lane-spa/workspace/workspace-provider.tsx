@@ -1,10 +1,10 @@
 "use client";
 
-import { createLane, LaneProvider, useLaneInstance, type Lane } from "use-lane";
+import { createLane, LaneProvider, useLaneInstance } from "use-lane";
 import type { CurrentUser } from "@/server/api";
-import { useSearchParams } from "next/navigation";
 import * as React from "react";
 import type { WorkspaceCtx } from "@/app/lane-spa/api/client";
+import { workspaceReads } from "@/app/lane-spa/api/lane-reads";
 
 type WorkspaceContextValue = {
   ctx: WorkspaceCtx;
@@ -14,71 +14,19 @@ type WorkspaceContextValue = {
   isSignedIn: boolean;
   signOut: () => void;
   signIn: () => void;
-  setActiveTeamId?: (teamId: string) => void;
+  setActiveTeamId: (teamId: string) => void;
 };
 
 const WorkspaceContext = React.createContext<WorkspaceContextValue | null>(null);
 
-export function WorkspaceProvider({
-  initialUser,
-  initialTeamId,
-  children,
-}: {
-  initialUser: CurrentUser;
-  initialTeamId: string;
-  children: React.ReactNode;
-}) {
-  // See `ClientWorkspaceProvider` below: this component owns the session, so it
-  // owns the lane that carries it.
-  const laneRef = React.useRef<Lane>(undefined);
-  const lane = (laneRef.current ??= createLane());
-  const searchParams = useSearchParams();
-  const [userId] = React.useState(initialUser.id);
-  const [isSignedIn, setIsSignedIn] = React.useState(true);
-  const activeTeamId = searchParams.get("team")?.trim() || initialTeamId;
-
-  const signOut = React.useCallback(() => {
-    lane.removeAll(() => true);
-    setIsSignedIn(false);
-  }, [lane]);
-
-  const signIn = React.useCallback(() => {
-    setIsSignedIn(true);
-  }, []);
-
-  const ctx = React.useMemo<WorkspaceCtx>(
-    () => ({ userId, teamId: activeTeamId }),
-    [userId, activeTeamId],
-  );
-
-  const value = React.useMemo<WorkspaceContextValue>(
-    () => ({
-      activeTeamId,
-      ctx,
-      isSignedIn,
-      sessionUser: initialUser,
-      signIn,
-      signOut,
-      userId,
-    }),
-    [
-      activeTeamId,
-      ctx,
-      initialUser,
-      isSignedIn,
-      signIn,
-      signOut,
-      userId,
-    ],
-  );
-
-  return (
-    <WorkspaceContext.Provider value={value}>
-      <LaneProvider lane={lane} loaderMeta={ctx}>
-        {children}
-      </LaneProvider>
-    </WorkspaceContext.Provider>
-  );
+/**
+ * The next team's store. The user is the same person in every team and is
+ * already known, so it is put in rather than read again.
+ */
+function createTeamLane(user: CurrentUser) {
+  const lane = createLane();
+  lane.set(workspaceReads.currentUser().key, user);
+  return lane;
 }
 
 export function ClientWorkspaceProvider({
@@ -90,33 +38,59 @@ export function ClientWorkspaceProvider({
   initialTeamId: string;
   children: React.ReactNode;
 }) {
-  // The lane already exists: the bootstrap above this component read the current
-  // user through it, under the session-less meta. Re-providing the *same* lane
-  // with the real session keeps that entry — and everything else cached — while
-  // every later read is handed the session instead. The meta is not part of any
-  // key, which is exactly why the swap costs nothing.
-  const lane = useLaneInstance();
   const [userId] = React.useState(initialUser.id);
-  const [activeTeamId, setActiveTeamId] = React.useState(initialTeamId);
+  // The lane and the team its loaders ask about, held as one value because they
+  // are only ever right together: `loaderMeta` is not part of any key, so a lane
+  // that outlived its team would keep answering `["tasks"]` with the old team's.
+  //
+  // The first team takes over the bootstrap's lane, which already has the user.
+  // One created here would not do: the shell below suspends before this component
+  // has ever committed, and React discards the state of a render that never did —
+  // so every attempt would get an empty lane and send its requests again.
+  const bootstrapLane = useLaneInstance();
+  const [team, setTeam] = React.useState({
+    id: initialTeamId,
+    lane: bootstrapLane,
+  });
   const [isSignedIn, setIsSignedIn] = React.useState(true);
 
+  // Not `lane.removeAll`: a removed key that is still on screen is read again at
+  // once, by a loader that is still handed the team being left. A new lane has
+  // nothing to remove, the old one goes with its last reader, and a mutation
+  // still in flight settles into the lane it was started from.
+  //
+  // In a transition because the new lane is empty: the current team stays up
+  // until the next one has loaded.
+  const setActiveTeamId = React.useCallback(
+    (teamId: string) => {
+      React.startTransition(() => {
+        setTeam({ id: teamId, lane: createTeamLane(initialUser) });
+      });
+    },
+    [initialUser],
+  );
+
+  // Signing out drops the lane for the same reason.
   const signOut = React.useCallback(() => {
-    lane.removeAll(() => true);
-    setIsSignedIn(false);
-  }, [lane]);
+    const lane = createTeamLane(initialUser);
+    React.startTransition(() => {
+      setTeam((current) => ({ id: current.id, lane }));
+      setIsSignedIn(false);
+    });
+  }, [initialUser]);
 
   const signIn = React.useCallback(() => {
     setIsSignedIn(true);
   }, []);
 
   const ctx = React.useMemo<WorkspaceCtx>(
-    () => ({ userId, teamId: activeTeamId }),
-    [userId, activeTeamId],
+    () => ({ userId, teamId: team.id }),
+    [userId, team.id],
   );
 
   const value = React.useMemo<WorkspaceContextValue>(
     () => ({
-      activeTeamId,
+      activeTeamId: team.id,
       ctx,
       isSignedIn,
       sessionUser: initialUser,
@@ -126,20 +100,20 @@ export function ClientWorkspaceProvider({
       userId,
     }),
     [
-      activeTeamId,
       ctx,
       initialUser,
       isSignedIn,
       setActiveTeamId,
       signIn,
       signOut,
+      team.id,
       userId,
     ],
   );
 
   return (
     <WorkspaceContext.Provider value={value}>
-      <LaneProvider lane={lane} loaderMeta={ctx}>
+      <LaneProvider lane={team.lane} loaderMeta={ctx}>
         {children}
       </LaneProvider>
     </WorkspaceContext.Provider>
@@ -149,7 +123,7 @@ export function ClientWorkspaceProvider({
 export function useWorkspace(): WorkspaceContextValue {
   const value = React.useContext(WorkspaceContext);
   if (!value) {
-    throw new Error("useWorkspace must be used within a WorkspaceProvider");
+    throw new Error("useWorkspace must be used within a ClientWorkspaceProvider");
   }
   return value;
 }

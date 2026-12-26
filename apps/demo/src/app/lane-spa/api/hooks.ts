@@ -21,7 +21,7 @@ import {
   updateTask,
 } from "./endpoints";
 import type { TaskFilters } from "./endpoints";
-import { TEAM_SCOPED_KEYS, workspaceReads } from "./lane-reads";
+import { workspaceReads } from "./lane-reads";
 import {
   insertTaskIntoMatchingList,
   replaceTaskInList,
@@ -240,17 +240,11 @@ function publishTask(
 // settled.
 function invalidateDependencyEntries(lane: Lane, task: Task) {
   for (const ownerTaskId of task.blocks) {
-    lane.invalidate(
-      workspaceReads.blockedBy(ownerTaskId, [task.id]).key,
-      { onlyIf: "settled" },
-    );
+    lane.invalidate(workspaceReads.blockedBy(ownerTaskId, [task.id]).key);
   }
 
   for (const ownerTaskId of task.blockedBy) {
-    lane.invalidate(
-      workspaceReads.blocking(ownerTaskId, [task.id]).key,
-      { onlyIf: "settled" },
-    );
+    lane.invalidate(workspaceReads.blocking(ownerTaskId, [task.id]).key);
   }
 }
 
@@ -271,20 +265,14 @@ function scheduleDerivedWorkspaceRefresh(
     return;
   }
 
-  const options = { background: true, onlyIf: "settled" } as const;
+  // Not `onlyIf: "settled"`: a read already in flight may have been answered
+  // before this write, and skipping it would keep that answer.
+  const options = { background: true } as const;
   if (refresh.insights) {
     lane.invalidate(workspaceReads.insights().key, options);
   }
 
   if (refresh.projects) {
     lane.invalidate(workspaceReads.projects().key, options);
-  }
-}
-
-export function clearTeamScopedLaneEntries(
-  lane: Lane,
-) {
-  for (const key of TEAM_SCOPED_KEYS) {
-    lane.removeAll(key);
   }
 }

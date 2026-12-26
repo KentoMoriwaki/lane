@@ -37,7 +37,7 @@ function BrowserWorkspaceApp() {
   return (
     // The bootstrap read runs before there is a session to read with, so this
     // lane carries the session-less meta. `ClientWorkspaceProvider` re-provides
-    // the same lane with the real one once the user is known.
+    // it with the real one for the first team, and replaces it for the next.
     <LaneProvider loaderMeta={NO_SESSION}>
       <React.Suspense fallback={<ClientOnlyWorkspaceFallback />}>
         <ClientOnlyWorkspaceBootstrap />
@@ -63,8 +63,8 @@ function ClientOnlyWorkspaceBootstrap() {
 }
 
 function ClientOnlyWorkspace() {
-  const { isSignedIn } = useWorkspace();
-  const view = useLocalWorkspaceView();
+  const { activeTeamId, isSignedIn } = useWorkspace();
+  const view = useLocalWorkspaceView(activeTeamId);
 
   if (!isSignedIn) {
     return <SignInScreen />;
@@ -73,7 +73,7 @@ function ClientOnlyWorkspace() {
   return <WorkspaceShell view={view} />;
 }
 
-function useLocalWorkspaceView(): WorkspaceViewController {
+function useLocalWorkspaceView(activeTeamId: string): WorkspaceViewController {
   const [filters, setFiltersState] = React.useState<TaskFilters>({
     ...EMPTY_FILTERS,
   });
@@ -81,6 +81,16 @@ function useLocalWorkspaceView(): WorkspaceViewController {
     null,
   );
   const [isPending, startTransition] = React.useTransition();
+
+  // Filters and the open task name things in one team. Reset during render, so
+  // the next team's first render never asks its server for the last one's task —
+  // and not with a `key`, which would show every fallback again.
+  const [viewTeamId, setViewTeamId] = React.useState(activeTeamId);
+  if (viewTeamId !== activeTeamId) {
+    setViewTeamId(activeTeamId);
+    setFiltersState({ ...EMPTY_FILTERS });
+    setSelectedTaskId(null);
+  }
 
   const setFilters = React.useCallback((nextFilters: TaskFilters) => {
     startTransition(() => {

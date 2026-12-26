@@ -379,7 +379,8 @@ describe("conditional invalidation", () => {
     const pending = deferred<string>();
     const listener = vi.fn();
 
-    const cached = lane.set(["tasks"], pending.promise);
+    lane.set(["tasks"], pending.promise);
+    const cached = readOrCreate(lane, ["tasks"], async () => "unused");
     subscribeInvalidate(lane, ["tasks"], listener);
 
     lane.invalidate(["tasks"], { onlyIf: "settled" });
@@ -487,7 +488,8 @@ describe("conditional invalidation", () => {
     const rejectedListener = vi.fn();
 
     rejected.catch(() => undefined);
-    const cachedPending = lane.set(["pending"], pending.promise);
+    lane.set(["pending"], pending.promise);
+    const cachedPending = readOrCreate(lane, ["pending"], async () => "unused");
     lane.set(["rejected"], rejected);
     subscribeInvalidate(lane, ["pending"], pendingListener);
     subscribeInvalidate(lane, ["rejected"], rejectedListener);

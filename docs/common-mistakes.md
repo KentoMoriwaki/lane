@@ -491,7 +491,8 @@ shape — see
 ### Don't drop the abort signal
 
 **Don't** ignore the `signal` the loader is handed — a superseded request keeps
-running:
+running. No reader waits for it, but the network and your server still do the
+work:
 
 ```tsx
 useLane({ key: ["user", id], loader: () => fetchUser(id) });

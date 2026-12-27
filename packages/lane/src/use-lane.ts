@@ -232,13 +232,14 @@ export function useLane<T, C = T>(
       readOptions,
     );
 
-    // A transition on a pending promise holds back everything that shares its
-    // React lane until the promise settles: a `set` from the same event, and
-    // every update of an async action that happens to be running. A caller who
-    // invalidates asked for that — converge together. Nobody asked for a
-    // background refresh, so it holds nothing: the reader keeps the promise it
-    // shows, and the transition starts once there is something to show. Readers
-    // of one key still land in one commit, their callbacks being on one promise.
+    // React renders all pending transitions as one batch, so a transition on a
+    // pending promise holds back every other until the promise settles, whatever
+    // `useTransition` or event it came from: a `set`, a tab switch, the end of an
+    // async action. A caller who invalidates asked for that — converge together.
+    // Nobody asked for a background refresh, so it holds nothing: the reader keeps
+    // the promise it shows, and the transition starts once there is something to
+    // show. Readers of one key still land in one commit, their callbacks being on
+    // one promise.
     if (source === "background") {
       const land = () => {
         onRefreshed(targetLane, targetKeyId, next);

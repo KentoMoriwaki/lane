@@ -41,10 +41,10 @@ All notable changes to `use-lane` are documented here. The format is based on
 
 - **A background refresh no longer holds back anything else.** A focus, mount, or
   reconnect refetch, or an `invalidate` with `background: true`, put its pending
-  promise in a transition, and React commits transitions of one event together. A
-  value `set` beside it appeared only when the refetch was done, and a save that was
-  running when the window regained focus stayed pending just as long. Readers now
-  keep their value and start the transition once the refetch has settled.
+  promise in a transition, and React commits all pending transitions together. Until
+  the refetch was done, a value `set` on another key did not appear, a tab switch in
+  a transition did not happen, and a save stayed pending. Readers now keep their
+  value and start the transition once the refetch has settled.
 
 - **A reader waiting on an `external` key is no longer stranded when the wait is
   invalidated or removed.** The abandoned wait never settled, so the publication

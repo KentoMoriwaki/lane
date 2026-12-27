@@ -33,15 +33,16 @@ knows, so a reader that had to work it out after the fact could report
 them has to.
 
 <a id="a-background-refresh-holds-nothing-back"></a>
-**A background refresh holds nothing back.** Transitions started in one event
-commit together, and so does everything inside a running async action, so a reader
-that suspends on a slow read delays the rest. For `invalidate` that is the point:
-the reader converges with the caller. A focus, mount, or reconnect refetch and
-`invalidate(key, { background: true })` are not part of what the caller is doing,
-so the reader keeps the promise it shows and starts its transition only once the
+**A background refresh holds nothing back.** React renders all pending transitions
+together, whichever event or component they came from, so one reader that suspends
+on a slow read delays every other transition in the app, including ones that start
+later. For `invalidate` that is the point: the reader converges with the caller. A
+focus, mount, or reconnect refetch and `invalidate(key, { background: true })` are
+not part of what the caller is doing, so the reader keeps the promise it shows and starts its transition only once the
 new one has settled. Readers of one key still land in a single commit. Different
 keys land as each arrives, so a list and a count that derives from it can disagree
-for as long as the count takes to load.
+for as long as the count takes to load. The reverse still holds: a refresh that
+lands while some other transition is waiting appears together with it.
 
 **An uncommitted mount is never pinned to a superseded promise.** A suspended
 fiber has not committed, so React re-runs its `useState` initializer on every

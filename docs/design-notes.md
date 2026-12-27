@@ -42,13 +42,13 @@ app already uses. Callers compose it directly: wrap a filter change in
 and deferred behavior falls out for free. Background revalidations (focus, mount,
 polling, reconnect) are surfaced as `isBackgroundPending`, so automatic refreshes
 use a different pending channel from an interaction. They also enter a transition
-only once their promise has settled. A transition that suspends holds back the ones
-that share its React lane, and React puts every transition of one event, and every
-transition started while an async action runs, on the same lane. Waiting outside
-is what keeps a focus refetch from holding a save's pending state for as long as
+only once their promise has settled. Giving them a transition of their own would
+not be enough: React renders all pending transition lanes as one batch, and every
+update clears the record of which had suspended, so one that waits on a slow read
+holds back every other, earlier or later. Staying out of the batch is what keeps a
+focus refetch from holding a save's pending state, or a tab switch, for as long as
 the refetch takes. Delaying the transition by a task instead was measured and
-dropped: it loses to any work React already has queued, and does nothing about a
-running action.
+dropped. It only helps when the other transition has committed by then.
 Mount revalidation defers the entire invalidation to a separate task: React's
 popstate synchronous attempt can otherwise commit a fallback even for work
 scheduled in a transition. Delaying only the promise update leaves the cache

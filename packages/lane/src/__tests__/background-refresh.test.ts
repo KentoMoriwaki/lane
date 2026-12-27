@@ -3,9 +3,9 @@
 /**
  * A background refresh holds nothing back.
  *
- * Transitions that share a React lane commit together, so one that suspends on a
- * slow read holds the others: a value confirmed in the same event, or the end of
- * an async action that is running beside it. An `invalidate` asks for that — the
+ * React commits all pending transitions together, so one that suspends on a slow
+ * read holds the others, whenever they started: a value confirmed beside it, or
+ * the end of an async action. An `invalidate` asks for that — the
  * reader converges with the caller. A focus refetch, a poll, or an `invalidate`
  * with `background: true` does not, so the reader keeps the promise it shows and
  * starts its transition once the new one has settled.
@@ -57,6 +57,25 @@ describe("a background refresh", () => {
 
     await settle("count", "11");
     expect(app.textContent).toBe("[task:new][count:11]");
+  });
+
+  it("does not hold back a transition that starts later", async () => {
+    const lane = seeded({ count: "10", task: "old" });
+    let show!: (tab: string) => void;
+    function Tab() {
+      const [tab, setTab] = React.useState("list");
+      show = (next) => React.startTransition(() => setTab(next));
+
+      return `(${tab})`;
+    }
+    const app = await render(lane, reader("task"), reader("count"), h(Tab));
+
+    await run(() => lane.invalidate(["count"], BACKGROUND));
+    await run(() => lane.set(["task"], "new"));
+    expect(app.textContent).toBe("[task:new][count:10 refreshing](list)");
+
+    await run(() => show("board"));
+    expect(app.textContent).toBe("[task:new][count:10 refreshing](board)");
   });
 
   it("does not hold back an async action running beside it", async () => {

@@ -2,17 +2,25 @@ import { instant } from "@next/playwright";
 import { expect, test, type Page } from "@playwright/test";
 
 const ACME_TASK = "Review billing webhook retry behavior";
+const ACME_TEAM = "Acme Product Team";
+const GROWTH_TEAM = "Growth Pod";
+const GROWTH_TEAM_ID = "t_growth";
+const GROWTH_TASK = "Welcome email rewrite";
 
 const SPA_VARIANTS = [
   {
     path: "/lane-spa",
     shellTestId: "lane-spa-workspace-shell",
     shellLabel: "Loading Lane SPA workspace",
+    // Nothing above the workspace waits for a read, so a navigation goes straight
+    // to its own frame, with a skeleton per section.
+    instantly: (page: Page) => page.getByRole("button", { name: "New task" }),
   },
   {
     path: "/react-query",
     shellTestId: "react-query-spa-workspace-shell",
     shellLabel: "Loading React Query SPA workspace",
+    instantly: (page: Page) => page.getByLabel("Loading React Query SPA workspace"),
   },
 ] as const;
 
@@ -38,6 +46,7 @@ for (const variant of SPA_VARIANTS) {
     const html = await response.text();
 
     expect(html).toContain(`data-testid="${variant.shellTestId}"`);
+    expect(html).toContain(`aria-label="${variant.shellLabel}"`);
     expect(html).not.toContain(ACME_TASK);
     expect(html).not.toContain("Maya Chen");
 
@@ -55,8 +64,7 @@ for (const variant of SPA_VARIANTS) {
     await page.goto("/");
     await instant(page, async () => {
       await page.locator(`a[href="${variant.path}"]`).click();
-      await expect(page.getByTestId(variant.shellTestId)).toBeVisible();
-      await expect(page.getByLabel(variant.shellLabel)).toBeVisible();
+      await expect(variant.instantly(page)).toBeVisible();
     });
 
     await expect(taskRow(page, ACME_TASK)).toBeVisible();
@@ -166,6 +174,67 @@ for (const variant of SPA_VARIANTS) {
     );
   });
 }
+
+test("Lane SPA switches team without asking about, or showing, the old one", async ({
+  page,
+}) => {
+  await page.goto("/lane-spa");
+  await expect(taskRow(page, ACME_TASK)).toBeVisible();
+  // Something of the old team's own to carry over: an open detail names a task
+  // the new team does not have.
+  await taskRow(page, ACME_TASK).click();
+  await expect(detailTitle(page)).toHaveValue(ACME_TASK);
+  await page.waitForLoadState("networkidle");
+
+  const teamsAsked: (string | undefined)[] = [];
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname.startsWith("/api/")) {
+      teamsAsked.push(request.headers()["x-team-id"]);
+    }
+  });
+
+  await page.getByRole("button", { name: new RegExp(ACME_TEAM) }).click();
+  await page.getByRole("menuitem", { name: new RegExp(GROWTH_TEAM) }).click();
+
+  await expect(taskRow(page, GROWTH_TASK)).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: new RegExp(GROWTH_TEAM) }),
+  ).toBeVisible();
+  await expect(page.getByText(ACME_TASK)).toHaveCount(0);
+  await expect(detailTitle(page)).toHaveCount(0);
+
+  await taskRow(page, GROWTH_TASK).click();
+  await expect(detailTitle(page)).toHaveValue(GROWTH_TASK);
+
+  await page.waitForLoadState("networkidle");
+  expect(new Set(teamsAsked)).toEqual(new Set([GROWTH_TEAM_ID]));
+});
+
+test("Lane SPA reads nothing for a session that is signing out", async ({
+  page,
+}) => {
+  await page.goto("/lane-spa");
+  await expect(taskRow(page, ACME_TASK)).toBeVisible();
+  await page.waitForLoadState("networkidle");
+
+  const requests: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.pathname.startsWith("/api/")) {
+      requests.push(url.pathname);
+    }
+  });
+
+  await page.getByRole("button", { name: /Maya Chen/ }).last().click();
+  await page.getByRole("menuitem", { name: "Sign out" }).click();
+  await expect(taskRow(page, ACME_TASK)).toHaveCount(0);
+  await page.waitForLoadState("networkidle");
+
+  expect(requests).toEqual([]);
+
+  await page.getByRole("button", { name: "Continue as Maya" }).click();
+  await expect(taskRow(page, ACME_TASK)).toBeVisible();
+});
 
 test("Lane SPA keeps a newer title draft when an earlier save completes", async ({
   page,

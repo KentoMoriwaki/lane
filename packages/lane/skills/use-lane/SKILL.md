@@ -97,7 +97,9 @@ task touches that rule.
   supply it at `<LaneProvider loaderMeta={ctx}>`, and read it as `loader({ meta })`.
   A read's arguments then stay exactly what decides its key. The obligation: the
   meta is **not part of the key**, so nothing invalidates when it changes — scope
-  what it owns into the key, or `lane.removeAll(prefix)` on a switch.
+  what it owns into the key, or give each team / session a lane of its own with
+  `<LaneProvider key={teamId}>`. `removeAll` is not a substitute: keys on screen are
+  read again with the old meta.
   → `references/api-reference.md#laneregister--what-loaders-are-handed-besides-the-key`
 - **Seed hydration with `laneSnapshot(read, data)`,** not an object literal. A
   literal's `key` is an untyped `LaneKey`, so a mismatched pair compiles and seeds
@@ -131,7 +133,7 @@ task touches that rule.
   → `references/api-reference.md#startinvalidationtransition--pending-from-the-start-of-an-action`
 - **Converge by invalidating the source**, not by patching a cache. Use `set` /
   `update` only to publish data you *already have* (e.g. a mutation response);
-  use `remove` to drop entries on sign-out / team switch. All of it works on a
+  use `remove` to drop a deleted entity's entries. All of it works on a
   **published** key too — there `invalidate` empties the entry and the next
   reader to need it asks the owner. The alternative on a published key is to
   mutate the source and revalidate: the response carries the re-rendered route,

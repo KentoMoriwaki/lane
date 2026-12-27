@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readOrCreate } from "./test-utils";
+import { hydrateMany, publishedBy } from "../hydrate";
 import { createLane } from "../index";
 import {
   deferred,
@@ -10,6 +11,10 @@ import {
 } from "./test-utils";
 
 afterEach(resetVitest);
+
+const never = () => {
+  throw new Error("the key was expected to hold something");
+};
 
 describe("set, update, and remove", () => {
   it("set replaces cache and notifies invalidate subscribers", async () => {
@@ -93,6 +98,92 @@ describe("set, update, and remove", () => {
     await expect(
       readOrCreate(lane, ["teams"], async () => 0),
     ).resolves.toEqual({ revision: expect.any(Number), data: 100 });
+  });
+
+  it("updateAll leaves the entries it does not change alone", async () => {
+    const lane = createLane();
+    const listeners = { done: vi.fn(), todo: vi.fn() };
+    const lists = { done: [{ id: "a" }], todo: [{ id: "b" }] };
+
+    for (const status of ["todo", "done"] as const) {
+      await readOrCreate(lane, ["tasks", status], async () => lists[status]);
+      subscribeInvalidate(lane, ["tasks", status], listeners[status]);
+    }
+    const before = readOrCreate(lane, ["tasks", "todo"], never);
+
+    // A new array for both; the same content for one of them.
+    lane.updateAll<{ id: string }[]>(["tasks"], (tasks) =>
+      tasks.filter(({ id }) => id !== "a"),
+    );
+
+    expect(listeners.done).toHaveBeenCalledTimes(1);
+    expect(listeners.todo).not.toHaveBeenCalled();
+    expect(readOrCreate(lane, ["tasks", "todo"], never)).toBe(before);
+    await expect(
+      readOrCreate(lane, ["tasks", "done"], never),
+    ).resolves.toMatchObject({ data: [] });
+  });
+
+  it("an update that changes nothing keeps the error and the age of the value", async () => {
+    vi.useFakeTimers();
+    const lane = createLane();
+    const offline = new Error("offline");
+
+    await readOrCreate(lane, ["tasks"], async () => "v0");
+    const listener = vi.fn();
+    subscribeInvalidate(lane, ["tasks"], listener);
+    lane.invalidate(["tasks"]);
+    await readOrCreate(lane, ["tasks"], () => Promise.reject(offline));
+    await vi.advanceTimersByTimeAsync(10_000);
+    listener.mockClear();
+
+    await expect(lane.update(["tasks"], (value) => value)).resolves.toMatchObject({
+      data: "v0",
+      error: offline,
+    });
+    expect(listener).not.toHaveBeenCalled();
+
+    // Still ten seconds old, so a stale check still finds it stale.
+    lane.invalidate(["tasks"], { onlyIf: "stale", staleTime: 5_000 });
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it("an update that changes nothing keeps a published value's revision", async () => {
+    const lane = createLane();
+    const snapshots = { entries: [{ data: ["a"], key: ["tasks"] }] };
+    hydrateMany(lane, snapshots);
+    const [before] = publishedBy(snapshots) ?? [];
+
+    lane.update<string[]>(["tasks"], (tasks) => [...tasks]);
+
+    expect(publishedBy(snapshots)?.[0]).toBe(before);
+  });
+
+  it("an update of a settled key has landed when it returns", async () => {
+    const lane = createLane();
+    await readOrCreate(lane, ["count"], async () => 1);
+
+    lane.update<number>(["count"], (value) => value + 1);
+    const seen: number[] = [];
+    lane.update<number>(["count"], (value) => {
+      seen.push(value);
+      return value + 1;
+    });
+
+    // No `await` since the first of the two.
+    expect(seen).toEqual([2]);
+  });
+
+  it("an updater that throws fails its write, not its caller", async () => {
+    const lane = createLane();
+    const bug = new Error("bug");
+    await readOrCreate(lane, ["count"], async () => 1);
+
+    const written = lane.update<number>(["count"], () => {
+      throw bug;
+    });
+
+    await expect(written).resolves.toMatchObject({ data: 1, error: bug });
   });
 
   it("remove clears cache, notifies remove subscribers, and does not notify invalidate subscribers", async () => {

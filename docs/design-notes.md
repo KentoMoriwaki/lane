@@ -33,15 +33,19 @@ not in an external store read during render. That single choice is what makes
 updates transition-native: when an entry is invalidated, set, or refetched, the
 hook swaps the promise inside `startTransition`, so React keeps rendering the
 last value until the next one resolves, then commits. The previous screen stays
-mounted and interactive — no fallback flash, no tearing.
+mounted and interactive, with no fallback flash. Readers of one key converge
+together; [Cross-reader consistency](./consistency.md) has the one arrangement
+where they can disagree.
 
 Because the data lives in React state, this is not a bespoke `keepPreviousData`
 flag like a query cache needs; it is the same transition model the rest of the
 app already uses. Callers compose it directly: wrap a filter change in
 `startTransition`, or derive the key and loader from a `useDeferredValue` input,
 and deferred behavior falls out for free. Background revalidations (focus, mount,
-polling, reconnect) run on a separate transition surfaced as `isBackgroundPending`,
-so automatic refreshes use a different pending channel from an interaction.
+polling, reconnect) are surfaced separately as `isBackgroundPending`, so automatic
+refreshes use a different pending channel from an interaction. Only the flag is
+separate: React still commits them [together with any other pending
+transition](./consistency.md#what-holds).
 Mount revalidation defers the entire invalidation to a separate task: React's
 popstate synchronous attempt can otherwise commit a fallback even for work
 scheduled in a transition. Delaying only the promise update leaves the cache
@@ -55,7 +59,7 @@ for the scope and React upstream references.
 Two deliberate exceptions keep the claim honest: an initial load with no prior
 value suspends to a Suspense fallback — a transition can only preserve UI that
 already exists — and `remove` is urgent rather than transition-preserving, so
-stale data cannot linger after sign-out or a team switch.
+an entity that is gone cannot linger on screen.
 
 ## Cancelling is for reads you own
 
@@ -67,6 +71,18 @@ abort — it chains onto the in-flight value, so the read it adopts has to stay
 alive. That is also why an appended page in `useInfiniteLane` has no signal at
 all: it arrives through `update`, and an updater is handed the current value, not
 a controller.
+
+The signal stops the *work*. The readers are not left waiting for the loader to
+notice it: a reader suspended on its first load has no subscription yet, and
+React tries it again only when the promise it suspended on settles — so that
+promise is the store's to end, at the same four moments. It follows whatever
+replaced the read, and with no replacement it rejects with the abort, which is
+React's cue to read the key again. The store never restarts the load itself: an
+entry nobody reads stays empty.
+
+What `set` and `update` return is a different promise, and does not follow the
+key. Their caller is awaiting the outcome of one write, and ending that early
+would report a save as finished while it is still running.
 
 `cancel` is the one exception, and it proves the rule rather than breaking it: it
 leaves the cache in place precisely *so that* the settlement handlers still run,
@@ -288,7 +304,7 @@ clears the cached promise, not the value) and disappears with the entry — on
 holding. So a loader must always define what a first load means, and `remove`
 genuinely forgets: it drops the last fulfilled value along with the cache, so
 neither stale-on-error nor the next loader's `current` can serve removed data
-back after a sign-out.
+back.
 
 ## A failed load falls back before it rejects
 
@@ -325,6 +341,14 @@ success, so the freshness and revision arguments above keep holding for a read
 that never succeeds at all — which is also the argument against writing this as a
 `try` / `catch` in the loader, where a substitute *is* a success and takes all
 three with it.
+
+A failed *write* is a different event with the same ending. It says nothing about
+the value on screen, only that the change did not happen, so the key keeps what
+the write replaced rather than the last fulfilled value. Usually those are the same
+thing. They differ on a published key, which holds no last fulfilled value, and in
+a run of writes, where an earlier one may have landed without ever being what the
+key held. A publication that fails is not a write in this sense: it is the owner's
+current answer, and the owner's failure to report.
 
 Carrying the error in the resolved value (rather than exposing it as a separate
 field on the hook result) is what makes this consistent: the promise is a single
@@ -436,8 +460,10 @@ canonical id for lookup but compares key *segments*, not raw string prefixes, fo
 scoped matching.
 
 `remove` is distinct from invalidation: it means the entry no longer belongs in
-client state (sign out, team switch, deleted entity), so its notification is
-urgent rather than transition-preserving.
+client state (a deleted entity), so its notification is urgent rather than
+transition-preserving. It is not how a session ends: a reader still on screen
+reads a removed key again, with the session it still has. A session is a lane, and
+ends when the lane is replaced.
 
 ## A read is a value, not three arguments
 
@@ -540,10 +566,10 @@ promises that settle late are ignored by comparing cache-object identity.
 whole rather than shaken statement-by-statement out of a shared bundle. Two
 numbers follow from that, and they are the ones `size-limit` holds in CI —
 minified, Brotli-compressed, `react` / `react-dom` external. The typical
-`LaneProvider` + `useLane` import is about **4.37 kB**, and importing *every*
-export is about **5.94 kB**. The corresponding budgets are 4.45 / 6.01 kB;
-the mount-refetch cancellation and supersession guard justify the 100 B increase
-recorded in the changelog. The store-only guard remains 2.93 kB.
+`LaneProvider` + `useLane` import is about **4.63 kB**, and importing *every*
+export is about **6.13 kB**. The corresponding budgets are 4.7 / 6.2 kB, and the
+store-only guard is 3.2 kB; keeping what a failed write replaced is what last
+moved them.
 
 ## Design bias
 

@@ -6,13 +6,91 @@ All notable changes to `use-lane` are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- **`updateAll` takes a typed prefix.** `laneKey<Task[]>(["tasks"])` says what every
+  key under the prefix holds, and `updateAll` now checks its updater against that.
+  Passing a typed key with an updater for another type is a type error.
+
+### Fixed
+
+- **A reader suspended on its first load no longer waits for a load its key has
+  moved past.** Such a reader is not subscribed yet, and React tries it again
+  only when the promise it suspended on settles. If the loader did not forward
+  its `signal`, `set` / `invalidate` / `remove` during the load left the reader
+  on the fallback until the discarded request came back — and after an
+  `invalidate`, the next request did not even start before then. The store now
+  ends that promise itself when the key moves on: it follows the replacement, or
+  rejects with the abort when there is none, which React turns into a fresh read
+  of the key. Loads that `update` chained onto, and promises passed to `set`, are
+  covered too.
+
+- **A failed write keeps the value it replaced.** When a `set(key, promise)` or an
+  `update` failed, the key went back to its last fulfilled value, which is not
+  always what it was holding:
+
+  - On an `external` key there is none, so a failed `loadMore` or save sent a
+    list that was on screen to the Error Boundary. It now keeps the publication,
+    with the failure as `error`.
+  - In a run of writes, an earlier one that had succeeded was lost with the later
+    one that failed: two `loadMore` calls whose second failed dropped the page the
+    first had brought. It is now kept.
+  - An updater that failed also rejected every `update` queued behind it. Those
+    now run on the value before it.
+
+- **An `update` that changes nothing no longer counts as a write.** An `updateAll`
+  over a family of lists made readers of the lists it left alone pending, cleared
+  the `error` beside their data, and marked old data as fresh, so the next stale
+  refetch was skipped. An updater whose result equals the value it was given is
+  now a no-op on a settled key. One that changes the value in place and returns it
+  is too; return a new object.
+
+- **A reader waiting on an `external` key is no longer stranded when the wait is
+  invalidated or removed.** The abandoned wait never settled, so the publication
+  that followed could not reach a reader that had not committed yet.
+
+- **The guides give each team or session a lane of its own**, with
+  `<LaneProvider key={teamId}>`. They said to `removeAll` the keys a session owns.
+  A removed key that is on screen is read again at once with the old `loaderMeta`,
+  so the new team could keep showing the old team's data. The migration guide also showed `invalidate(["users"])` matching every
+  list; `invalidate` matches one exact key, and it now uses `invalidateAll`.
+
+### Changed
+
+- **What `await lane.prefetch()` sees when its load is superseded no longer
+  depends on the loader.** A `set` during the load resolves it with the value
+  that was set. An `invalidate` or `remove` that nothing re-reads rejects it with
+  the abort; a loader that ignored its `signal` used to resolve it with the
+  discarded value.
+
+- The promise returned by `set(key, promise)` and by `update` reports the outcome
+  of that write, as before, but is no longer the same object readers of the key
+  hold.
+
+- `update` / `updateAll` run the updater during the call when the key is settled,
+  instead of a microtask later. If it returns a value rather than a promise, the
+  key holds the result as soon as the call returns.
+
+- Raised the size budgets: `store without React (design guard)` from 2.93 kB to
+  3.2 kB (measured 3.18 kB), `LaneProvider` + `useLane` from 4.45 kB to 4.7 kB
+  (4.63 kB), everything from 6.01 kB to 6.2 kB (6.13 kB). The first three
+  fixes above account for the growth.
+
 ### Documentation
 
 - **`LaneProvider` needs a `<Suspense>` inside it.** A read that suspends the
   provider's first render with no boundary in between discards the provider's
   own lane with it, so the loader is called in a tight loop and the tree never
   commits. The API reference now says so and where the boundary goes, and the
-  Next.js guide says which reads need one.
+  Next.js guide says which reads need one. It also covers a provider that appears
+  below a boundary that is still loading, where reads can repeat even so.
+
+- **Three mistakes added to the guide**: reads in one component that wait for each
+  other, publishing overlapping saves in the order they arrive, and
+  `onlyIf: "settled"` after a mutation.
+
+- The README's size figures were out of date. `LaneProvider` + `useLane` is 4.6 kB,
+  not 3.8 kB, and everything is 6.1 kB, not 5.4 kB.
 
 ## [0.10.0] - 2026-11-27
 

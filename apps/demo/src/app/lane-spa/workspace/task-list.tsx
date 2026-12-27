@@ -3,11 +3,10 @@
 import type { Task } from "@/server/api";
 import { Inbox, ListTodo } from "lucide-react";
 import * as React from "react";
-import { useTasks } from "@/app/lane-spa/api/hooks";
+import { useCurrentUser, useTasks } from "@/app/lane-spa/api/hooks";
 import type { TaskFilters } from "@/app/lane-spa/api/endpoints";
 import { Skeleton } from "@/components/ui/skeleton";
 import { PRIORITY_GROUP_ORDER, PRIORITY_META } from "@/lib/task-meta";
-import { useWorkspace } from "./workspace-provider";
 import { EmptyState, ErrorChip } from "./feedback";
 import { TaskRow } from "./task-row";
 
@@ -26,10 +25,11 @@ export function TaskList({
   onClearSelection: (taskId: string) => void;
   onResetFilters: () => void;
 }) {
-  const { userId } = useWorkspace();
+  const userRead = useCurrentUser();
   const { promise, isInvalidationPending, invalidate } =
     useTasks(filters);
   const { data: tasks, error } = React.use(promise);
+  const userId = React.use(userRead.promise).data.id;
 
   const dimmed = isInvalidationPending;
   const refreshNotice = (

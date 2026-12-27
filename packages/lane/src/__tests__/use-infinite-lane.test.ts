@@ -370,6 +370,28 @@ describe("useInfiniteLane", () => {
     expect(failing).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps the page that arrived when the one queued behind it fails", async () => {
+    const lane = createLane();
+    const fetchPage = pageFetcher(10);
+
+    const app = await render(feedApp(lane, fetchPage));
+    await waitForText(app.container, "0|more");
+
+    fetchPage
+      .mockImplementationOnce(async () => page(1))
+      .mockImplementationOnce(() => Promise.reject(new Error("offline")));
+
+    await click(() => {
+      handle?.loadMore();
+      handle?.loadMore();
+    });
+    await waitForText(app.container, "0,1|more|offline");
+
+    // And the retry goes on from there.
+    await click(() => handle?.loadMore());
+    await waitForText(app.container, "0,1,2|more");
+  });
+
   it("throws an initial-load failure to the error boundary", async () => {
     const lane = createLane();
     const fetchPage = vi.fn(async () => {
@@ -425,6 +447,22 @@ describe("an infinite list whose first page the route publishes", () => {
       revision: expect.any(Number),
       data: { hasNext: true, pages: [page(0), page(1)], params: [0, 1] },
     });
+  });
+
+  it("keeps the published page when loadMore fails, and can try again", async () => {
+    vi.useFakeTimers();
+
+    const lane = createLane();
+    pageSource = pageFetcher(10);
+    pageSource.mockImplementationOnce(() => Promise.reject(new Error("offline")));
+    const app = await renderRouteFeed(lane, feedSnapshots(page(0)));
+
+    await click(() => handle?.loadMore());
+    await waitForText(app.container, "0|more|offline");
+    expect(fallbackRenders).toBe(1);
+
+    await click(() => handle?.loadMore());
+    await waitForText(app.container, "0,1|more");
   });
 
   it("starts again at the published page on any republication", async () => {

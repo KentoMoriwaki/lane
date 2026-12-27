@@ -294,7 +294,18 @@ export type Lane = {
     key: LanePlainKey,
     updater: LaneUpdater<T>,
   ): Promise<LaneRead<T>> | undefined;
-  updateAll<T>(scope: LaneScope, updater: LaneUpdater<T>): Promise<LaneRead<T>>[];
+  /**
+   * A typed prefix — `laneKey<Task[]>(["tasks"])` — says what every key under it
+   * holds, so the updater is checked. With anything else, `T` is the caller's word.
+   */
+  updateAll<T>(
+    scope: LaneKeyOf<T>,
+    updater: LaneUpdater<T>,
+  ): Promise<LaneRead<T>>[];
+  updateAll<T>(
+    scope: LanePlainKey | Exclude<LaneScope, LaneKey>,
+    updater: LaneUpdater<T>,
+  ): Promise<LaneRead<T>>[];
   remove(key: LaneKey): void;
   removeAll(scope: LaneScope): void;
   /**

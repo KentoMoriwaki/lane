@@ -48,27 +48,3 @@ export class LaneOwnershipError extends Error {
     this.keyId = keyId;
   }
 }
-
-// A symbol brand, so nothing an application aborts with can be mistaken for a
-// publication — even an object that happens to carry a `value`.
-const PUBLICATION = Symbol("lane.publication");
-
-export type LanePublication = { [PUBLICATION]: true; value: unknown };
-
-/**
- * Abort reason meaning "replaced by a publication, and here is what with" —
- * reusing the abort the store already fires when superseding a read avoids a
- * second channel. Carries the **raw published value**, not a `LaneRead`: the
- * store wraps what a loader resolves with, so a wrapper here would wrap twice.
- */
-export function publicationReason(value: unknown): LanePublication {
-  return { [PUBLICATION]: true, value };
-}
-
-export function isPublication(reason: unknown): reason is LanePublication {
-  return (
-    typeof reason === "object" &&
-    reason !== null &&
-    (reason as LanePublication)[PUBLICATION] === true
-  );
-}

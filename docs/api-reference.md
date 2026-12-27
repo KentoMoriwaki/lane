@@ -77,6 +77,13 @@ HTML is already on screen, but it never hydrates, so nothing responds.
 
 - **A boundary above the provider does not help.** The provider is what has to
   survive the retry, so the boundary goes inside it.
+- **Do not let the provider first appear below a boundary that is still loading**,
+  such as one waiting for the current user, unless you pass it a `lane` from above
+  that boundary. React holds back what replaces a fallback for up to 300 ms, and
+  when a read finishes in that time it starts the render over. The provider has not
+  been committed yet, so its lane is discarded and its reads are sent again, even
+  with a boundary inside it. It does commit in the end, so all you see is the
+  repeated requests.
 - **Put the boundary where it stays mounted across navigations**, such as the
   component that renders the provider. A transition only holds back content that
   is already on screen, so a boundary that mounts with each route shows its
@@ -224,7 +231,8 @@ type LaneReadSpec<T, C = T> = LaneUseOptions & {
   key.
   Called when the key has no cached promise. The `signal` aborts when the
   in-flight read is discarded (invalidation, removal, an authoritative `set` over
-  a pending read, or GC). `meta` is whatever the lane carries — the session or
+  a pending read, or GC). Forward it so the request stops; readers move on at
+  that moment either way. `meta` is whatever the lane carries — the session or
   request context a loader needs that is not part of its key; it is `undefined`
   unless you declare it (see
   [`LaneRegister`](#laneregister--what-loaders-are-handed-besides-the-key)).
@@ -474,14 +482,44 @@ batch's.
 Two reads of one key under different `loaderMeta` **name the same entry**, and
 whichever loaded first wins. Lane will not invalidate anything when the value
 changes, because it cannot know what the value owns. So either scope what it
-owns into the key, or drop those keys when it changes:
+owns into the key, or give each value a lane of its own:
 
-```ts
-// On a team switch — the keys omit teamId, so they must be dropped explicitly.
-for (const scope of [["tasks"], ["projects"], ["insights"]]) {
-  lane.removeAll(scope);
-}
+```tsx
+// The keys omit teamId, so they only mean something inside one team's lane.
+<LaneProvider key={teamId} loaderMeta={{ userId, teamId }}>
+  <Suspense fallback={<AppSkeleton />}>
+    <App />
+  </Suspense>
+</LaneProvider>
 ```
+
+A new `key` remounts the provider, and with it the lane it creates. Everything
+below starts over: the fallback shows, and local state such as the filters and the
+open item is gone, which is usually what another team's data needs. To end a
+session, change the key on sign-out as well.
+
+The provider creates the lane here, so it needs [a boundary inside
+it](#keep-a-suspense-boundary-inside-the-provider), and must not first appear below
+one that is still loading.
+
+To keep the current team on screen until the next one has loaded, leave out the
+`key`, pass the lane yourself, and swap both in a transition. Local state survives
+that, so reset whatever names something in the old team.
+
+```tsx
+const [team, setTeam] = useState(() => ({ id: initialTeamId, lane: createLane() }));
+
+const switchTeam = (id: string) => {
+  const lane = createLane();
+  startTransition(() => setTeam({ id, lane }));
+};
+
+<LaneProvider lane={team.lane} loaderMeta={{ userId, teamId: team.id }}>
+```
+
+`removeAll` is not a substitute. A removed key that is on screen is read again at
+once, and its reader still holds the old `loaderMeta` — so the old team is asked
+again, and its answer stays in the entry after the value changes.
 
 **One declaration per app, one value per provider.** The type is program-wide
 (module augmentation), so an app has exactly one `loaderMeta` type; the *value*
@@ -516,10 +554,12 @@ of a codebase, the one that only writes:
 export const taskKeys = {
   detail: (id: string) => laneKey<Task>(["task", id]),
   list: (filters: TaskFilters) => laneKey<Task[]>(["tasks", filters]),
+  lists: laneKey<Task[]>(["tasks"]), // a prefix: what every key under it holds
 };
 
 // mutations.ts
 lane.set(taskKeys.detail(saved.id), saved); // checked, and nothing else imported
+lane.updateAll(taskKeys.lists, (list) => list.filter((t) => t.id !== id)); // Task[]
 ```
 
 A read can be built on an already-typed key — `laneRead({ key: taskKeys.detail(id),
@@ -535,8 +575,8 @@ Three things to know:
   loader; a `laneKey` type argument is the one place in Lane where you state a
   type by hand.
 - **A tagged key is a key.** Same array at runtime, same entry, same
-  serialization, accepted anywhere `LaneKey` is. Only `set` and `update` read
-  the tag.
+  serialization, accepted anywhere `LaneKey` is. Only `set`, `update`, and
+  `updateAll` read the tag.
 - **`laneKey` runs on the server too.** `use-lane` marks its React modules
   `"use client"` individually rather than marking the package, so `laneKey`,
   `laneRead`, and `createLane` are importable from a Server Component — including
@@ -1409,8 +1449,12 @@ const warm = () =>
   running the loader.
 
 The returned `Promise<LaneRead<T>>` is the warmed promise — usually ignored, but
-available to `await` if you want to sequence work after the warm-up. A rejected
-prefetch that nobody consumes does not surface as an unhandled rejection.
+available to `await` if you want to sequence work after the warm-up. It is a
+reader's promise, so it follows the key: a `set` during the load resolves it with
+the value that was set, and an `invalidate` or `remove` that nothing re-reads
+rejects it with the abort — whether or not the loader forwards its `signal`. A
+rejected prefetch that nobody consumes does not surface as an unhandled
+rejection.
 
 ### `LaneUseOptions`
 
@@ -1499,7 +1543,7 @@ type Lane = {
   set<T>(key: LanePlainKey, valueOrPromise: T | Promise<T>): Promise<LaneRead<T>>;
   update<T>(key: LaneKeyOf<T>, updater: LaneUpdater<T>): Promise<LaneRead<T>> | undefined;
   update<T>(key: LanePlainKey, updater: LaneUpdater<T>): Promise<LaneRead<T>> | undefined;
-  updateAll<T>(scope: LaneScope, updater: LaneUpdater<T>): Promise<LaneRead<T>>[];
+  updateAll<T>(scope: LaneScope, updater: LaneUpdater<T>): Promise<LaneRead<T>>[]; // T from a typed prefix
   remove(key: LaneKey): void;
   removeAll(scope: LaneScope): void;
   cancel(key: LaneKey): void;
@@ -1728,7 +1772,9 @@ function Polled({ id }: { id: string }) {
 Publish an authoritative value (or promise) to an exact key, then notify
 subscribers. Use it for server-confirmed data already in hand — e.g. a create or
 update response — so consumers do not re-fetch. Aborts any in-flight read for the
-key. Returns the published promise.
+key. Returns a promise for this write: given a promise, it settles when that one
+does, even if the key has moved on by then. A promise that rejects leaves the key
+with [what the write replaced](#stale-on-error).
 
 ```ts
 const saved = await updateTask(id, input);
@@ -1759,9 +1805,20 @@ collected publication.
 ### `update` / `updateAll`
 
 Derive the next value from the current one. Fulfilled entries update
-immediately; pending entries chain the updater onto the in-flight promise;
-rejected or missing entries are left unchanged (`update` returns `undefined`).
-`update` adopts the in-flight result, so it does **not** abort the read.
+immediately — the updater runs during the call; pending entries chain the updater
+onto the in-flight promise; rejected or missing entries are left unchanged
+(`update` returns `undefined`).
+`update` adopts the in-flight result, so it does **not** abort the read. An
+updater that throws or rejects is skipped: updates queued behind it run on the
+value it was given, and if it was the last one the key keeps that value, with the
+failure as [`error`](#lanereadt).
+
+An updater that leaves a fulfilled value as it was writes nothing: no reader is
+notified, an `error` stays, and the value is as old as before. "As it was" goes by
+content, so `list.filter(…)` that removes nothing counts, and `updateAll` over a
+whole family only disturbs the entries it changed. Return a new object for a
+change; one made in place and handed back looks like no change at all. An updater
+that returns a promise is always a write, since the result is not known in time.
 
 ```ts
 type LaneUpdater<T> = (current: T, entry: LaneEntryInfo) => T | Promise<T>;
@@ -1769,20 +1826,27 @@ type LaneUpdater<T> = (current: T, entry: LaneEntryInfo) => T | Promise<T>;
 lane.update<Task>(["task", id], (task) => ({ ...task, done: true }));
 lane.updateAll<Task[]>(["tasks"], (list) => list.filter((t) => t.id !== id));
 
-// Through a typed key, `current` comes from the key — no type argument.
+// Through a typed key or prefix, `current` comes from it — no type argument.
 lane.update(taskKeys.detail(id), (task) => ({ ...task, done: true }));
+lane.updateAll(taskKeys.lists, (list) => list.filter((t) => t.id !== id));
 ```
 
 ### `remove` / `removeAll`
 
-Drop entries that no longer belong in client state — sign out, team switch, a
-deleted selected entity. Removal is **urgent**: subscribed readers stop
-rendering the removed promise immediately (no transition).
+Drop entries that no longer belong in client state, such as a deleted entity.
+Removal is **urgent**: subscribed readers stop rendering the removed promise
+immediately (no transition).
 
 ```ts
 lane.remove(["task", id]);
-lane.removeAll(() => true); // clear everything, e.g. on sign out
+lane.removeAll(["project", projectId]); // the project and everything keyed under it
 ```
+
+A subscribed reader then reads the key again, with the loader and `loaderMeta` it
+has now. So take away what shows the entry as part of the same change, and do not
+use `removeAll` to end a session or switch teams: that asks the session being left
+for everything on screen. Give each its own lane instead — see
+[the one obligation](#the-one-obligation-it-is-not-part-of-the-key).
 
 Removal drops the entry's **last fulfilled value** along with its cached promise,
 so nothing can serve the removed data back: neither
@@ -2102,6 +2166,13 @@ adds an ask for a payload already in flight.
   still treat the data as old and retry. Only a load with nothing to serve — no
   previous value, and no [`fallback`](#fallback--what-a-read-serves-when-its-load-fails)
   that returned one — rejects the promise and reaches the Error Boundary.
+- **A failed write keeps what it replaced.** When a `set(key, promise)` or an
+  `update` fails, the key goes back to the read the write took the place of, with
+  the failure as `error`. That includes an earlier write that was still in flight,
+  so a failed `loadMore` queued behind another keeps the page that arrived. It
+  holds on a [published](#external--a-read-the-owner-publishes) key too, where a
+  failed *load* has nothing to fall back to. A load in flight does not count: the
+  `set` aborted it.
 - **The last fulfilled value.** One value per entry backs both the fallback
   above and the [`current`](#uselaneread) a loader is
   handed. It outlives invalidation (which clears the cached promise, not the

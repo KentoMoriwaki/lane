@@ -1,12 +1,13 @@
 "use client";
 
+import type { CurrentUser } from "@/server/api";
 import { ArrowRight } from "lucide-react";
 import { Avatar } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { useWorkspace } from "./workspace-provider";
 
-export function SignInScreen() {
-  const { sessionUser, signIn } = useWorkspace();
+export function SignInScreen({ user }: { user: CurrentUser }) {
+  const { signIn } = useWorkspace();
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-background px-4">
@@ -29,21 +30,21 @@ export function SignInScreen() {
         <div className="mt-5 flex items-center gap-3 rounded-lg border border-border bg-background/60 p-3">
           <Avatar
             size="lg"
-            initials={sessionUser.initials}
-            color={sessionUser.color}
+            initials={user.initials}
+            color={user.color}
           />
           <div className="min-w-0">
             <p className="truncate text-sm font-medium text-foreground">
-              {sessionUser.name}
+              {user.name}
             </p>
             <p className="truncate text-xs text-muted-foreground">
-              {sessionUser.email}
+              {user.email}
             </p>
           </div>
         </div>
 
         <Button className="mt-5 w-full" onClick={signIn}>
-          Continue as {sessionUser.name.split(" ")[0]}
+          Continue as {user.name.split(" ")[0]}
           <ArrowRight className="size-4" />
         </Button>
       </div>

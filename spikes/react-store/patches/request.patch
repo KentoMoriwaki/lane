@@ -1,0 +1,574 @@
+--- a/core.ts
++++ b/core.ts
+@@ -1,3 +1,4 @@
++import * as React from "react";
+ import { elapsedNow } from "./clock";
+ import { isPrefixKey, serializeKey } from "./keys";
+ import { isExternalLoader, LaneOwnershipError } from "./ownership";
+@@ -196,8 +197,33 @@
+    * as long as the payload `hydrate.ts` keyed it by. See {@link tetherWrite}.
+    */
+   tether: LaneTether | undefined;
++  /**
++   * The React store this key's readers read, created by the first of them. What
++   * it holds is which request to show, never a result (see {@link results}).
++   * Weak for an external entry, like its value: the readers keep it alive.
++   */
++  view: LaneWeakSlot<LaneView> | undefined;
+ };
+ 
++/** One generation of a key. Its identity is all it says. */
++export type LaneRequest = { readonly keyId: string };
++
++/** React's `createStore`, as far as Lane uses it. */
++export type LaneView = { set(next: LaneRequest): void };
++
++const createView = (React as any).unstable_createStore as (
++  initial: LaneRequest,
++) => LaneView;
++
++/** What each request came back with; gone with the request. */
++const results = new WeakMap<LaneRequest, Promise<unknown>>();
++
++/** Results that turned out to be failures: nothing any reader can be showing. */
++const failures = new WeakSet<Promise<unknown>>();
++
++/** The request last put in each view, which React may not be showing yet. */
++const latestRequests = new WeakMap<LaneView, LaneRequest>();
++
+ export const DEFAULT_GC_TIME = 5 * 60_000;
+ 
+ const laneStates = new WeakMap<Lane, LaneState>();
+@@ -576,6 +602,111 @@
+   return promise;
+ }
+ 
++/** The view a key's readers share. Creating it starts no load. */
++export function viewOf(lane: Lane, keyId: string, key: LaneKey, external: boolean): LaneView {
++  const entry = getOrCreateEntry(getLaneState(lane), key, keyId);
++
++  if (external) {
++    markExternal(entry);
++  }
++
++  const existing = entry.view?.deref();
++
++  if (existing) {
++    return existing;
++  }
++
++  const request: LaneRequest = Object.freeze({ keyId });
++  const held = reuseCache(entry);
++
++  if (held) {
++    results.set(request, held);
++  }
++
++  const view = createView(request);
++  latestRequests.set(view, request);
++  entry.view = entry.external ? externalRef(view) : { deref: () => view };
++
++  return view;
++}
++
++export function peekView(lane: Lane, keyId: string): LaneView | undefined {
++  return getLaneState(lane).entries.get(keyId)?.view?.deref();
++}
++
++/**
++ * The result of the request React chose for this render, loading it if nobody
++ * has. A render that finds one asks nothing of an external key's owner: renders
++ * repeat, and `refresh` causes them. {@link askForWaiting} is for that.
++ */
++export function readRequest<T, C = T>(
++  request: LaneRequest,
++  ...read: Parameters<typeof readOrCreate<T, C>>
++): Promise<LaneRead<T>> {
++  return (
++    (results.get(request) as Promise<LaneRead<T>> | undefined) ??
++    readOrCreate<T, C>(...read)
++  );
++}
++
++/** A reader has appeared: if its key is still waiting, the ask may have been lost. */
++export function askForWaiting(lane: Lane, keyId: string): void {
++  const state = getLaneState(lane);
++  const entry = state.entries.get(keyId);
++
++  if (entry?.external) {
++    askOwner(state, entry);
++  }
++}
++
++/**
++ * Tell readers what the key holds from here on: `promise`, or, without one,
++ * a request nobody has loaded yet. A request that is still unloaded takes the
++ * promise in place, which is how a read in render fills it without a `set`.
++ */
++function advance(entry: LaneEntry, promise?: Promise<unknown>): void {
++  const view = entry.view?.deref();
++
++  if (!view) {
++    return;
++  }
++
++  const latest = latestRequests.get(view) as LaneRequest;
++  const held = results.get(latest);
++
++  if (!held) {
++    if (promise) {
++      results.set(latest, promise);
++    }
++
++    return;
++  }
++
++  // An urgent render is given what is on screen, and after a failure that would be
++  // the failure: an error boundary reset in the same event would only catch it again.
++  if (failures.has(held)) {
++    dropView(entry)();
++    return;
++  }
++
++  const next: LaneRequest = Object.freeze({ keyId: entry.keyId });
++
++  if (promise) {
++    results.set(next, promise);
++  }
++
++  latestRequests.set(view, next);
++  view.set(next);
++}
++
++/** Start readers over on a new view. Returns what has React re-render those on the old. */
++function dropView(entry: LaneEntry): () => void {
++  const abandoned = entry.view?.deref();
++  entry.view = undefined;
++
++  return () => abandoned?.set(Object.freeze({ keyId: entry.keyId }));
++}
++
+ export function invalidateEntry(
+   lane: Lane,
+   keyId: string,
+@@ -692,6 +823,13 @@
+   }
+ 
+   const releaseReaders = removeEntryCache(entry);
++  if (entry.subscribers.size > 0) {
++    advance(entry);
++  } else {
++    // Nobody visible: say nothing, so a hidden tree does not load for a screen
++    // nobody sees. It finds its view gone when it is revealed.
++    dropView(entry);
++  }
+   notifyInvalidate(entry, source);
+   releaseReaders();
+   cleanupEntry(state, entry);
+@@ -702,6 +840,10 @@
+   // Drop `lastFulfilled` too: it feeds the stale-on-error fallback and the
+   // next loader's `current`, either of which would serve removed data back.
+   entry.lastFulfilled = undefined;
++  // A `set` on a view is always a transition, which would keep the removed value
++  // on screen. So the view goes too, and readers are moved off it urgently.
++  // Hidden ones have no subscription; the `set` has React render them again.
++  dropView(entry);
+   notifyRemove(entry);
+   releaseReaders();
+   cleanupEntry(state, entry);
+@@ -955,6 +1097,7 @@
+     revision: 0,
+     subscribers: new Set(),
+     tether: undefined,
++    view: undefined,
+   };
+ }
+ 
+@@ -1046,6 +1189,7 @@
+       waiting: false,
+     };
+     startWarmClock(state, entry, options);
++    advance(entry, settled);
+ 
+     return settled;
+   }
+@@ -1237,9 +1381,13 @@
+   // Stamped with what `held` itself settled with, not from `own`: a read released
+   // early carries the value that replaced it, and its load may still come back.
+   // `noop`: a rejected cache no reader consumes must not be an unhandled rejection.
+-  held.then((read) => stampFulfilled(held, read), noop);
++  held.then(
++    (read) => stampFulfilled(held, read),
++    () => failures.add(held),
++  );
+   cache.promise = cacheSlot(entry, held);
+   entry.cache = cache;
++  advance(entry, held);
+ 
+   return own;
+ }
+--- a/use-lane.ts
++++ b/use-lane.ts
+@@ -6,19 +6,23 @@
+   useEffect,
+   useEffectEvent,
+   useLayoutEffect,
++  useMemo,
+   useRef,
+   useState,
+   useTransition,
+ } from "react";
+ import {
++  askForWaiting,
+   invalidateEntry,
+   invalidationSource,
+   peekEntryPromise,
++  peekView,
+   readOrCreate,
++  readRequest,
+   subscribeLane,
++  viewOf,
+ } from "./core";
+-import type { LaneInvalidationSource, LaneReadOptions } from "./core";
+-import { LaneHydrationSourceContext } from "./hydration";
++import type { LaneInvalidationSource, LaneReadOptions, LaneRequest, LaneView } from "./core";
+ import { serializeKey } from "./keys";
+ import { isExternalLoader } from "./ownership";
+ import { useLaneContext } from "./provider";
+@@ -109,85 +113,34 @@
+   );
+   const [isInvalidationPending, startTransition] = useTransition();
+   const [isBackgroundPending, startBackgroundTransition] = useTransition();
+-  // The publication this render happens under (nearest LaneHydration boundary,
+-  // or `undefined` outside one); a republish is a new source like a new key.
+-  // Read conditionally (`use`, which React allows conditionally) so a
+-  // client-owned read never becomes a consumer of the lineage: a publication
+-  // must not re-render — or worse, re-read — a read that supplies its own
+-  // value. For an unsubscribed hidden reader a spurious re-read is not a no-op
+-  // (it can re-create — and start loading — an entry the GC already swept), so
+-  // the narrowing is correctness, not optimization.
+-  const hydrationSource = external
+-    ? use(LaneHydrationSourceContext)
+-    : undefined;
+-  const [promise, setPromise] = useState<Promise<LaneRead<T>> | undefined>(() =>
+-    loader !== undefined
+-      ? readOrCreate(lane, keyId, key, loader, readOptions)
+-      : undefined,
+-  );
+-  // The promise this reader has *adopted* — the last one it decided on, whether
+-  // or not React has committed it yet. State can't answer that (a transition's
+-  // update isn't visible until it renders), and the reveal reconciliation below
+-  // must not "correct" a divergence a transition is already converging — that
+-  // would pre-empt it into a fallback. Written from effects only; a render's own
+-  // decision is answered by the committed `promise`, so the reconciliation
+-  // checks both.
+-  const adoptedRef = useRef(promise);
+-
+-  const adopt = (next: Promise<LaneRead<T>> | undefined) => {
+-    adoptedRef.current = next;
+-    setPromise(next);
+-  };
+-
+-  // State, not a ref: a transition that suspends throws its render away, so the
+-  // retry re-runs the switch branch and re-reads the store. A ref would survive
+-  // the discarded render and leave the branch already satisfied. `key` rides
+-  // along so its object identity is replaced only when the source switches.
+-  const [prevSource, setPrevSource] = useState(() => ({
+-    enabled,
+-    hydration: hydrationSource,
+-    key,
+-    keyId,
+-    lane,
+-  }));
+-
+-  let effectivePromise = promise;
+-
+-  // A change in source identity — key, lane, `enabled`, or the publication
+-  // rendered under — switches the read during render. The hydration dimension
+-  // carries a republish to readers no notification can reach: a hidden
+-  // `<Activity>` reader is unsubscribed, but the reveal re-renders it under a
+-  // new publication and this branch adopts the seed in that same render —
+-  // inside the revealing transition, so fetch-then-reveal stays one commit
+-  // with no fallback. Coarseness (any publication in the lineage, not just
+-  // this key's) costs nothing: a read whose key was not in the payload gets
+-  // back the promise it already holds and `setPromise` bails out.
+-  if (
+-    enabled !== prevSource.enabled ||
+-    lane !== prevSource.lane ||
+-    keyId !== prevSource.keyId ||
+-    hydrationSource !== prevSource.hydration
+-  ) {
+-    const nextPromise =
+-      loader !== undefined
+-        ? readOrCreate(lane, keyId, key, loader, readOptions)
+-        : undefined;
+-    effectivePromise = nextPromise;
+-
+-    // The key object handed to effects changes identity only when the *key*
+-    // does — not when a republication re-runs this branch for the same key.
+-    // The subscription is to an entry (by `keyId`), so a republication of the
+-    // same key must not churn it; a republication carries its new value to a
+-    // subscribed reader by notification, and to a hidden one by the reveal.
+-    const nextKey = keyId === prevSource.keyId ? prevSource.key : key;
+-
+-    setPrevSource({ enabled, hydration: hydrationSource, key: nextKey, keyId, lane });
+-    setPromise(nextPromise);
++  // Which view this reader is on. State, so that a hidden tree rendered again for
++  // some other reason stays on the one it had, instead of finding it gone and
++  // loading for a screen nobody sees.
++  const connect = () => ({ keyId, lane, view: viewOf(lane, keyId, key, external) });
++  const [held, setHeld] = useState(() => (enabled ? connect() : undefined));
++  let current = held;
++  if (enabled ? held?.lane !== lane || held.keyId !== keyId : held) {
++    current = enabled ? connect() : undefined;
++    setHeld(current);
+   }
++  const rerender = () => setHeld(connect());
++  // React picks which request this render shows: a render in the transition that
++  // wrote sees the new one, any other render what is on screen.
++  const view = current?.view;
++  const promise =
++    view && loader !== undefined
++      ? readRequest<T, C>(
++          use(view as any) as LaneRequest,
++          lane,
++          keyId,
++          key,
++          loader,
++          readOptions,
++        )
++      : undefined;
+ 
+-  // The reactive form of the key for effects: one object identity per key, so
+-  // effects re-run when the key changes and stay put across a republication.
+-  const sourceKey = prevSource.key;
++  // One object identity per key, so effects re-run only when the key changes.
++  const sourceKey = useMemo(() => key, [keyId]);
+ 
+   const onInvalidate = useEffectEvent((
+     targetLane: Lane,
+@@ -201,8 +154,10 @@
+       return;
+     }
+ 
++    // React has the readers; this starts the load now instead of when each of them
++    // renders, and holds this reader's pending flag for the same transition.
+     const updatePromise = () => {
+-      adopt(readOrCreate(targetLane, targetKeyId, targetKey, loader, readOptions));
++      readOrCreate(targetLane, targetKeyId, targetKey, loader, readOptions);
+     };
+ 
+     if (source === "background") {
+@@ -222,9 +177,8 @@
+       return;
+     }
+ 
+-    adopt(
+-      readOrCreate(targetLane, targetKeyId, targetKey, loader, readOptions),
+-    );
++    readOrCreate(targetLane, targetKeyId, targetKey, loader, readOptions);
++    rerender();
+   });
+ 
+   // An announcement carries no work yet, so the handler is an empty transition:
+@@ -283,44 +237,17 @@
+     invalidateEntry(lane, keyId, invalidateOptions, "background");
+   });
+ 
+-  // The commit invariant: a reader only ever commits the store's current
+-  // promise. The one breach React can create is re-showing a previously
+-  // committed tree whose effects were torn down in between — an `<Activity>`
+-  // reveal, or a boundary returning from re-suspension. No render happens
+-  // there and passive effects flush after paint, so only a layout effect can
+-  // decide what the first revealed frame shows.
+-  //
+-  // Deliberately synchronous, never a transition: a reveal is a new
+-  // appearance, not the continuation the SWR channel serves. A pending
+-  // replacement suspends into the boundary's fallback — that is the specified
+-  // presentation for a new appearance. A replacement that has already landed
+-  // commits in this same synchronous update, because its promise carries its own
+-  // settlement (see `stampFulfilled` in core.ts). Either way the outdated value
+-  // never reappears. Reveals that carry a publication don't land here (they adopt
+-  // during render via the source switch above); this is the net for reveals no
+-  // signal reached.
++  // The view may have been dropped while this tree was hidden: the entry timed out,
++  // or was removed. React has nothing to say about that, so ask on the way back.
+   const reconcileOnReveal = useEffectEvent((
+     targetLane: Lane,
+     targetKeyId: string,
+-    targetKey: LaneKey,
++    rendered: LaneView | undefined,
+   ) => {
+-    if (loader === undefined) {
+-      return;
+-    }
+-
+-    const nextPromise = readOrCreate(
+-      targetLane,
+-      targetKeyId,
+-      targetKey,
+-      loader,
+-      readOptions,
+-    );
+-
+-    // Skip what this reader is showing (`promise`, a render's own committed
+-    // decision) and what it is already converging to (`adoptedRef`, a
+-    // transition no render has made visible yet).
+-    if (nextPromise !== promise && nextPromise !== adoptedRef.current) {
+-      adopt(nextPromise);
++    if (peekView(targetLane, targetKeyId) !== rendered) {
++      rerender();
++    } else {
++      askForWaiting(targetLane, targetKeyId);
+     }
+   });
+ 
+@@ -362,7 +289,7 @@
+     // Deliberately a synchronous setState; see the commit-invariant comment
+     // above.
+     // oxlint-disable-next-line react/react-compiler
+-    reconcileOnReveal(lane, keyId, sourceKey);
++    reconcileOnReveal(lane, keyId, view);
+ 
+     const open = subscriptionRef.current;
+ 
+@@ -493,7 +420,7 @@
+     invalidate,
+     isBackgroundPending,
+     isInvalidationPending,
+-    promise: effectivePromise,
++    promise,
+     startInvalidationTransition,
+   };
+ }
+--- a/use-lanes-all.ts
++++ b/use-lanes-all.ts
+@@ -1,16 +1,18 @@
+ "use client";
+ 
+ import {
++  use,
+   useEffect,
+   useEffectEvent,
+   useMemo,
++  useReducer,
+   useRef,
+-  useState,
+   useTransition,
+ } from "react";
+-import { invalidateEntry, readOrCreate, subscribeLane } from "./core";
+-import type { LaneReadOptions } from "./core";
++import { invalidateEntry, peekView, readOrCreate, readRequest, subscribeLane, viewOf } from "./core";
++import type { LaneReadOptions, LaneRequest } from "./core";
+ import { serializeKey } from "./keys";
++import { isExternalLoader } from "./ownership";
+ import { useLaneContext } from "./provider";
+ import { revalidateOptions, toReadOptions } from "./read-options";
+ import type {
+@@ -80,29 +82,46 @@
+ 
+   const [, startTransition] = useTransition();
+ 
+-  // A rejecting mount never commits, so this initializer re-runs each retry —
+-  // but `aggregateOf` returns the same promise, so `use()` throws the rejection.
+-  const [aggregate, setAggregate] = useState(() =>
+-    computeAggregate(lane, descriptors, options, loaderMeta),
++  const argsOf = (d: BatchDescriptor) =>
++    [
++      lane,
++      d.keyId,
++      d.key,
++      d.loader,
++      toReadOptions(
++        optionsFor(options, d),
++        loaderMeta,
++        d.fallback as LaneReadOptions["fallback"],
++      ),
++    ] as const;
++  const views = descriptors.map((d) =>
++    viewOf(lane, d.keyId, d.key, isExternalLoader(d.loader)),
+   );
+-  // Rebuild during render when descriptors change; `builtFrom` is the guard.
+-  const [builtFrom, setBuiltFrom] = useState(descriptors);
+-  let promise = aggregate;
+-  if (builtFrom !== descriptors) {
+-    promise = computeAggregate(lane, descriptors, options, loaderMeta);
+-    setAggregate(promise);
+-    setBuiltFrom(descriptors);
+-  }
++  // Every member is asked for before the batch suspends, so they load together.
++  const promise = aggregateOf(
++    descriptors.map((d, i) =>
++      readRequest(use(views[i] as any) as LaneRequest, ...argsOf(d)),
++    ),
++  );
++  const [, rerender] = useReducer((count: number) => count + 1, 0);
+ 
+-  // Only invalidated members re-fetch: `readOrCreate` reuses cached promises.
+   const refresh = useEffectEvent((urgent: boolean) => {
+-    const apply = () =>
+-      setAggregate(computeAggregate(lane, descriptors, options, loaderMeta));
++    const load = () => {
++      for (const d of descriptors) {
++        readOrCreate(...argsOf(d));
++      }
++    };
+     if (urgent) {
+-      apply();
++      load();
++      rerender();
+       return;
+     }
+-    startTransition(apply);
++    startTransition(load);
++  });
++  const reconcile = useEffectEvent(() => {
++    if (descriptors.some((d, i) => peekView(lane, d.keyId) !== views[i])) {
++      rerender();
++    }
+   });
+ 
+   // Triggers read the latest options at fire time, so toggling a flag never
+@@ -177,10 +196,9 @@
+       }
+     }
+ 
+-    // Catch up on invalidations that landed before a new key subscribed
+-    // (e.g. while an initial read kept the batch suspended).
++    // A key may have been dropped before this subscribed to it.
+     if (added.size > 0) {
+-      refresh(false);
++      reconcile();
+     }
+   }, [descriptors, lane]);
+ 
+@@ -246,29 +264,6 @@
+   };
+ }
+ 
+-function computeAggregate<T, C>(
+-  lane: Lane,
+-  descriptors: Descriptor<T, C>[],
+-  options: LaneUseOptions,
+-  loaderMeta: LaneLoaderMeta,
+-): Promise<LaneRead<T>[]> {
+-  return aggregateOf(
+-    descriptors.map((d) =>
+-      readOrCreate(
+-        lane,
+-        d.keyId,
+-        d.key,
+-        d.loader,
+-        toReadOptions(
+-          optionsFor(options, d),
+-          loaderMeta,
+-          d.fallback as LaneReadOptions["fallback"],
+-        ),
+-      ),
+-    ),
+-  );
+-}
+-
+ // Focus / reconnect: background-revalidate every member whose own trigger is on.
+ function revalidateAll<T, C>(
+   lane: Lane,

@@ -53,6 +53,47 @@ With the default `domEventSource`, the provider listens to `window` `focus`,
 source is feature-detected, so importing it off the web (Node, Ink, React Native)
 safely no-ops instead of throwing.
 
+#### Keep a Suspense boundary inside the provider
+
+**Every read that can suspend needs a `<Suspense>` between it and the
+`LaneProvider`.** One boundary around the app is enough; a boundary per region
+works too.
+
+```tsx
+<LaneProvider>
+  <Suspense fallback={<AppSkeleton />}>
+    <App />
+  </Suspense>
+</LaneProvider>
+```
+
+A provider that is given no `lane` creates one and keeps it in a ref, and React
+throws away the refs and state of a component that has not committed yet. When a
+read suspends the provider's own first render, with no boundary in between, the
+provider is discarded along with it. The retry creates a new, empty lane, the
+load starts again, and that repeats: **the loader is called in a tight loop and
+the tree never commits.** On a server-rendered page this is easy to miss — the
+HTML is already on screen, but it never hydrates, so nothing responds.
+
+- **A boundary above the provider does not help.** The provider is what has to
+  survive the retry, so the boundary goes inside it.
+- **Do not let the provider first appear below a boundary that is still loading**,
+  such as one waiting for the current user, unless you pass it a `lane` from above
+  that boundary. React holds back what replaces a fallback for up to 300 ms, and
+  when a read finishes in that time it starts the render over. The provider has not
+  been committed yet, so its lane is discarded and its reads are sent again, even
+  with a boundary inside it. It does commit in the end, so all you see is the
+  repeated requests.
+- **Put the boundary where it stays mounted across navigations**, such as the
+  component that renders the provider. A transition only holds back content that
+  is already on screen, so a boundary that mounts with each route shows its
+  fallback on every navigation.
+- **Passing `lane` only helps if that lane outlives the retry.** One created in
+  the `useRef` / `useState` of a component that has not committed either is
+  discarded the same way. A module-scoped lane survives, but is only safe in an
+  app that never renders on a server, where it would be
+  [shared across requests](#hydration-rsc-seeding).
+
 ### Event sources
 
 `eventSource` decides where "the app came to the foreground" and "the network
@@ -457,12 +498,9 @@ below starts over: the fallback shows, and local state such as the filters and t
 open item is gone, which is usually what another team's data needs. To end a
 session, change the key on sign-out as well.
 
-Put this provider where React commits it before its reads have loaded, or the lane
-it creates is discarded and the reads repeat. So keep the boundary inside the
-provider, and do not render it below another boundary that is still loading, such
-as one waiting for the current user. React holds back what replaces a fallback for
-up to 300 ms, and may start that render over in the meantime. There, create the
-lane above that boundary and pass it as `lane`.
+The provider creates the lane here, so it needs [a boundary inside
+it](#keep-a-suspense-boundary-inside-the-provider), and must not first appear below
+one that is still loading.
 
 To keep the current team on screen until the next one has loaded, leave out the
 `key`, pass the lane yourself, and swap both in a transition. Local state survives
@@ -1879,8 +1917,9 @@ It is not client-specific either: during streaming SSR the publication runs on
 the server, and an `external` reader elsewhere in the tree — even outside the
 boundary — suspends and resolves inside the same server render. Which is why the
 lane must be **per request** on the server: let `LaneProvider` create it (the
-default). A module-scoped lane shared across requests would leak one request's
-publications into another's render.
+default, which needs [a Suspense boundary inside
+it](#keep-a-suspense-boundary-inside-the-provider)). A module-scoped lane shared
+across requests would leak one request's publications into another's render.
 
 ### `LaneHydration`
 
@@ -1891,9 +1930,20 @@ mounted readers, so they converge to fresh server data.
 
 ```tsx
 <LaneProvider>
-  <LaneHydration snapshots={snapshots}>{children}</LaneHydration>
+  <Suspense fallback={<AppSkeleton />}>
+    <LaneHydration snapshots={snapshots}>{children}</LaneHydration>
+  </Suspense>
 </LaneProvider>
 ```
+
+`LaneHydration` suspends until it has published, so it needs [a boundary inside
+the provider](#keep-a-suspense-boundary-inside-the-provider) like any other read:
+rendered by a plain `root.render(…)` without one, it never commits. The cost is
+on the server, where the first HTML carries the fallback and the content streams
+in right behind it. Under the [Next.js App
+Router](./integrations.md#nextjs-app-router), which hydrates and navigates in
+transitions, a route whose reads are all published commits without the boundary,
+and its HTML arrives complete.
 
 | Prop | Type | Description |
 | --- | --- | --- |

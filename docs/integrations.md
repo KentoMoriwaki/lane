@@ -171,6 +171,12 @@ export const taskLanes = {
 };
 ```
 
+- **Give every client-owned read a `<Suspense>` below the provider.** The
+  published reads above commit without one, but a read with a client loader does
+  not: with no boundary between it and `LaneProvider`, its loader is called in a
+  tight loop and the page never hydrates, while the server-rendered HTML looks
+  finished. See [Keep a Suspense boundary inside the
+  provider](./api-reference.md#keep-a-suspense-boundary-inside-the-provider).
 - **Navigation** is wrapped in transitions by Next, so a `<Link>` to a route that
   republishes does not flash. A filter or selection in the URL *is* a navigation,
   so the same mechanism serves it.

@@ -15,15 +15,12 @@
  *   3. readers that disagree — a transition on the same key that cannot commit
  *      yet, or a store write landing between two reads of one render pass.
  *
- * Condition 2 is what selects the shapes below. A value the store was handed —
- * `set(key, value)`, a publication seed — comes back as a promise that is
- * already fulfilled and says so, so `use()` reads it in the render that
- * receives it. That is what a reveal is built on, and it is equally what leaves
- * nothing between a render-phase read and a committed frame. A promise the
- * store merely holds (a loader's result, a `prefetch`) is untouched and
- * suspends on its first `use()`, which routes the update through Suspense
- * instead — so every test here writes its values with `set`, because that is
- * where condition 2 is met.
+ * Condition 2 is what selects the shapes below. A read that has landed comes back
+ * as a promise that says so, and `use()` reads it in the render that receives it.
+ * That is what a reveal is built on, and it is equally what leaves nothing
+ * between a render-phase read and a committed frame. A read still loading
+ * suspends, which routes the update through Suspense instead — so every test here
+ * writes its values with `set`, which meets condition 2 at once.
  *
  * Assertions run against a log of committed DOM snapshots (`useFrames`), not just
  * the final state: a torn frame repaired one commit later is still a torn frame.
@@ -236,8 +233,7 @@ describe("cross-reader consistency", () => {
       // separates the two frames. This is the shape of the trade: a `set` value
       // being readable without a suspend is what makes a reveal flash-free, and
       // it is the same property that leaves nothing standing between these two
-      // reads. A loader-produced v2 would suspend B instead, which is the frame
-      // this test used to record.
+      // reads. A v2 still loading would suspend B instead.
       const lane = createLane({ gcTime: Infinity });
       lane.set(KEY, "v1");
 

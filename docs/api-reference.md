@@ -1436,6 +1436,9 @@ const warm = () =>
 - **Deduped.** A repeat `prefetch` of the same key (a re-fired hover) reuses the
   cached promise — the loader runs once. A prefetch never discards an in-flight
   or settled cache.
+- **Shown at once when it has landed.** A reader that mounts after the prefetch
+  finished renders its value straight away, in a transition or not. One that
+  mounts before that suspends on the load already in flight.
 - **Not subscribed.** A prefetched entry has no reader, so it does not revalidate
   on focus, or anchor against GC. If no reader adopts it, it is an orphan
   reclaimed by the lane's sweep (within `warmTime`); if a reader mounts first, the

@@ -978,31 +978,28 @@ function startWarmClock(
 
 /**
  * What each settled read resolved to, for {@link updateLaneEntry} to look at
- * without waiting. Beside the promise rather than on it: a promise the store was
- * handed carries no stamps of Lane's own (see {@link instrumentedValue}). And
+ * without waiting. Beside the promise rather than on it: the fields there are
+ * React's protocol (see {@link stampFulfilled}), which React writes too. And
  * keyed by it, so an external entry's value is still held by nothing but its
  * promise.
  */
 const settledReads = new WeakMap<Promise<unknown>, LaneRead<unknown>>();
 
 /**
- * A promise for a value already in hand, fulfilled before it is returned:
- * `status` and `value` written at creation with no microtask in between, so
- * `use()` reads it in the very render that receives it.
+ * Write a fulfilled promise's outcome onto it, so `use()` reads it in the very
+ * render that receives it instead of suspending once to learn what it holds.
  *
- * That is what the one path that cannot wait needs. A reveal adopts the store's
- * promise from a layout effect — a synchronous update with no microtask to wait
- * in — so an unstamped promise commits the boundary's fallback and comes back
- * on a retry React throttles fallbacks on for 300ms.
+ * That is what an update with nowhere to wait needs: a reveal, which adopts the
+ * store's promise from a layout effect, or a click that mounts a reader of a
+ * warmed key outside a transition. There an unstamped promise commits the
+ * boundary's fallback and comes back on a retry React throttles fallbacks on
+ * for 300ms.
  *
- * Only for a value the store received synchronously (`set(key, value)`, a
- * publication seed). A promise is left exactly as it arrived: it is the
- * caller's or the loader's result passed through, and there is nothing the
- * store can say about it synchronously. React writes the same fields itself on
- * the first `use()` of one.
+ * Only ever `"fulfilled"`, and only once it is. React tracks a promise itself
+ * unless it finds a `status`, so writing `"pending"` would switch that off.
  */
-function instrumentedValue<T>(value: T): Promise<T> {
-  const thenable = Promise.resolve(value) as LaneThenable<T>;
+function stampFulfilled<T>(promise: Promise<T>, value: T): Promise<T> {
+  const thenable = promise as LaneThenable<T>;
 
   thenable.status = "fulfilled";
   thenable.value = value;
@@ -1038,7 +1035,7 @@ function setEntryCache<T>(
     const value = shareWithLastFulfilled(entry, valueOrPromise);
     rememberFulfilled(state, entry, settledAt, value);
     const read = settledRead(entry, value);
-    const settled = instrumentedValue<LaneRead<T>>(read);
+    const settled = stampFulfilled(Promise.resolve(read), read);
     settledReads.set(settled, read);
 
     entry.cache = {
@@ -1237,8 +1234,10 @@ function setEntryCache<T>(
     };
   });
 
-  // A rejected cache no reader consumes must not be an unhandled rejection.
-  held.catch(noop);
+  // Stamped with what `held` itself settled with, not from `own`: a read released
+  // early carries the value that replaced it, and its load may still come back.
+  // `noop`: a rejected cache no reader consumes must not be an unhandled rejection.
+  held.then((read) => stampFulfilled(held, read), noop);
   cache.promise = cacheSlot(entry, held);
   entry.cache = cache;
 

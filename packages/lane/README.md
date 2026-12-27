@@ -55,8 +55,8 @@ designed to own.
   optimistic UI lives next to the action that triggered it instead of in a
   global cache that needs rollback semantics.
 - **Minimal on purpose.** A typical `LaneProvider` + `useLane` import is about
-  **3.8 kB** minified and Brotli-compressed, and importing *every* export costs
-  **5.4 kB** — that is the whole ceiling. Lane stays small because it does not
+  **4.6 kB** minified and Brotli-compressed, and importing *every* export costs
+  about **6.1 kB** — that is the whole ceiling. Lane stays small because it does not
   reimplement the UI state machine React already ships, or the request layer your
   API client already owns.
 

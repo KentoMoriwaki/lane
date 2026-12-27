@@ -95,8 +95,10 @@ describe("cross-reader consistency", () => {
 
     it("never pins an uncommitted mount to a superseded promise", async () => {
       // A suspended fiber has not committed, so React re-runs its `useState`
-      // initializer on every retry. Whatever the store holds at the last retry
-      // wins — a mount cannot be stuck on a promise the store has moved past.
+      // initializer on every retry, and whatever the store holds at the last
+      // retry wins. The retry is the store's to cause: it ends the promise the
+      // reader suspended on when the key moves past it, so the mount waits for
+      // neither the load nor the loader's attention to its `signal`.
       const lane = createLane();
       const first = deferred<string>();
       const loader = vi.fn(() => first.promise);
@@ -110,15 +112,17 @@ describe("cross-reader consistency", () => {
 
       expect(text(app)).toBe("boot");
 
-      // The reader is suspended and therefore not subscribed: this reaches no
-      // subscriber, it only replaces what the store holds.
+      // The reader is suspended and therefore not subscribed: the notification
+      // reaches nobody. Settling the promise it suspended on is what does.
       await act(async () => {
         lane.set(KEY, "published");
         await settlePromiseHandlers();
       });
+      await settle(app);
 
-      // Settling the original read is what pings the boundary. The reader
-      // re-reads on that retry instead of rendering the value it suspended on.
+      expect(text(app)).toBe("[A=published]");
+
+      // The load it was suspended on lands late and changes nothing.
       await act(async () => {
         first.resolve("superseded");
         await settlePromiseHandlers();

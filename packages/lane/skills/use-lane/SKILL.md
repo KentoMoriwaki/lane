@@ -76,10 +76,6 @@ task touches that rule.
 - **Read with `use(promise)`** — never store `data` in your own state or an
   external store. `use()` yields `{ data, revision, error? }`; `useLane` itself
   has no `isLoading` / `isError` / `status`. → `references/common-mistakes.md`, `references/design-notes.md`
-- **Keep a `Suspense` boundary below `LaneProvider`.** With the nearest one above
-  it, the first read suspends before the provider commits, React discards the lane,
-  and every retry loads again without ever showing anything.
-  → `references/common-mistakes.md#creating-a-lane-where-it-can-be-discarded`
 - **Keep keys stable and serializable.** Lane dedupes by key, not by loader, so a
   key that changes every render refetches every render; the loader itself can be an
   inline closure (no `useCallback` needed). → `references/common-mistakes.md`

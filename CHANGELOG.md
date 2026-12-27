@@ -6,19 +6,46 @@ All notable changes to `use-lane` are documented here. The format is based on
 
 ## [Unreleased]
 
-### Documentation
+### Fixed
 
-- **Switching teams or signing out swaps the lane.** The guides said to `removeAll`
+- **A reader suspended on its first load no longer waits for a load its key has
+  moved past.** Such a reader is not subscribed yet, and React tries it again
+  only when the promise it suspended on settles. If the loader did not forward
+  its `signal`, `set` / `invalidate` / `remove` during the load left the reader
+  on the fallback until the discarded request came back — and after an
+  `invalidate`, the next request did not even start before then. The store now
+  ends that promise itself when the key moves on: it follows the replacement, or
+  rejects with the abort when there is none, which React turns into a fresh read
+  of the key. Loads that `update` chained onto, and promises passed to `set`, are
+  covered too.
+
+- **A reader waiting on an `external` key is no longer stranded when the wait is
+  invalidated or removed.** The abandoned wait never settled, so the publication
+  that followed could not reach a reader that had not committed yet.
+
+- **The guides swap the lane to switch teams or sign out.** They said to `removeAll`
   the keys a session owns. A removed key that is on screen is read again at once
   with the old `loaderMeta`, so the new team could keep showing the old team's
-  data. They now show one lane per session, swapped in a transition.
+  data. The migration guide also showed `invalidate(["users"])` matching every
+  list; `invalidate` matches one exact key, and it now uses `invalidateAll`.
 
-- **A lane needs a `Suspense` boundary below it.** Without one, the first read
-  suspends before the provider commits, and React discards the lane on every
-  attempt: the fallback stays up while the requests repeat.
+### Changed
 
-- **The migration guide uses `invalidateAll` for prefixes.** It showed
-  `invalidate(["users"])` matching every list; `invalidate` matches one exact key.
+- **What `await lane.prefetch()` sees when its load is superseded no longer
+  depends on the loader.** A `set` during the load resolves it with the value
+  that was set. An `invalidate` or `remove` that nothing re-reads rejects it with
+  the abort; a loader that ignored its `signal` used to resolve it with the
+  discarded value.
+
+- The promise returned by `set(key, promise)` and by `update` reports the outcome
+  of that write, as before, but is no longer the same object readers of the key
+  hold.
+
+- Raised the `store without React (design guard)` size budget from 2.93 kB to
+  3.01 kB, measured 2.99 kB. `external` had this mechanism to itself; it now lives
+  in the store for every read, and the `external`-only version is gone, so
+  importing everything still measures 5.94 kB. `LaneProvider` + `useLane` goes
+  from 4.37 kB to 4.45 kB, inside its unchanged budget.
 
 ## [0.10.0] - 2026-11-27
 

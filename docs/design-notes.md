@@ -68,6 +68,18 @@ alive. That is also why an appended page in `useInfiniteLane` has no signal at
 all: it arrives through `update`, and an updater is handed the current value, not
 a controller.
 
+The signal stops the *work*. The readers are not left waiting for the loader to
+notice it: a reader suspended on its first load has no subscription yet, and
+React tries it again only when the promise it suspended on settles — so that
+promise is the store's to end, at the same four moments. It follows whatever
+replaced the read, and with no replacement it rejects with the abort, which is
+React's cue to read the key again. The store never restarts the load itself: an
+entry nobody reads stays empty.
+
+What `set` and `update` return is a different promise, and does not follow the
+key. Their caller is awaiting the outcome of one write, and ending that early
+would report a save as finished while it is still running.
+
 `cancel` is the one exception, and it proves the rule rather than breaking it: it
 leaves the cache in place precisely *so that* the settlement handlers still run,
 and reads `cancelled` there to decide where the key lands. A transition has no
@@ -542,10 +554,10 @@ promises that settle late are ignored by comparing cache-object identity.
 whole rather than shaken statement-by-statement out of a shared bundle. Two
 numbers follow from that, and they are the ones `size-limit` holds in CI —
 minified, Brotli-compressed, `react` / `react-dom` external. The typical
-`LaneProvider` + `useLane` import is about **4.37 kB**, and importing *every*
-export is about **5.94 kB**. The corresponding budgets are 4.45 / 6.01 kB;
-the mount-refetch cancellation and supersession guard justify the 100 B increase
-recorded in the changelog. The store-only guard remains 2.93 kB.
+`LaneProvider` + `useLane` import is about **4.45 kB**, and importing *every*
+export is about **5.94 kB**. The corresponding budgets are 4.45 / 6.01 kB. The
+store-only guard is 3.01 kB; ending a displaced read for its readers is what last
+moved it.
 
 ## Design bias
 

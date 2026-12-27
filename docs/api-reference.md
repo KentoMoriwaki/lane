@@ -53,13 +53,6 @@ With the default `domEventSource`, the provider listens to `window` `focus`,
 source is feature-detected, so importing it off the web (Node, Ink, React Native)
 safely no-ops instead of throwing.
 
-**Put a `Suspense` boundary between the provider and what reads through it.** If
-the nearest boundary is above the provider, the first read suspends before the
-provider has committed, and React discards the lane along with the rest of that
-render. Every retry then starts with an empty lane and loads again, and nothing is
-ever shown. See
-[Creating a lane where it can be discarded](./common-mistakes.md#creating-a-lane-where-it-can-be-discarded).
-
 ### Event sources
 
 `eventSource` decides where "the app came to the foreground" and "the network
@@ -197,7 +190,8 @@ type LaneReadSpec<T, C = T> = LaneUseOptions & {
   key.
   Called when the key has no cached promise. The `signal` aborts when the
   in-flight read is discarded (invalidation, removal, an authoritative `set` over
-  a pending read, or GC). `meta` is whatever the lane carries — the session or
+  a pending read, or GC). Forward it so the request stops; readers move on at
+  that moment either way. `meta` is whatever the lane carries — the session or
   request context a loader needs that is not part of its key; it is `undefined`
   unless you declare it (see
   [`LaneRegister`](#laneregister--what-loaders-are-handed-besides-the-key)).
@@ -462,8 +456,8 @@ const switchTeam = (id: string) => {
 <LaneProvider lane={team.lane} loaderMeta={{ userId, teamId: team.id }}>
 ```
 
-Hold this state [where a suspended render cannot discard
-it](./common-mistakes.md#creating-a-lane-where-it-can-be-discarded).
+Give the reads a `<Suspense>` below the component that holds this state. React
+discards the state of a component that has not committed yet, and the lane with it.
 
 `removeAll` is not a substitute. A removed key that is on screen is read again at
 once, and its reader still holds the old `loaderMeta` — so the old team is asked
@@ -1395,8 +1389,12 @@ const warm = () =>
   running the loader.
 
 The returned `Promise<LaneRead<T>>` is the warmed promise — usually ignored, but
-available to `await` if you want to sequence work after the warm-up. A rejected
-prefetch that nobody consumes does not surface as an unhandled rejection.
+available to `await` if you want to sequence work after the warm-up. It is a
+reader's promise, so it follows the key: a `set` during the load resolves it with
+the value that was set, and an `invalidate` or `remove` that nothing re-reads
+rejects it with the abort — whether or not the loader forwards its `signal`. A
+rejected prefetch that nobody consumes does not surface as an unhandled
+rejection.
 
 ### `LaneUseOptions`
 
@@ -1714,7 +1712,8 @@ function Polled({ id }: { id: string }) {
 Publish an authoritative value (or promise) to an exact key, then notify
 subscribers. Use it for server-confirmed data already in hand — e.g. a create or
 update response — so consumers do not re-fetch. Aborts any in-flight read for the
-key. Returns the published promise.
+key. Returns a promise for this write: given a promise, it settles when that one
+does, even if the key has moved on by then.
 
 ```ts
 const saved = await updateTask(id, input);

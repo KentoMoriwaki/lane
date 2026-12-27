@@ -250,39 +250,6 @@ live (see [key changes that
 flash](#key-changes-that-flash-filters-navigation-props)) — no extra boundary
 needed for that.
 
-### Creating a lane where it can be discarded
-
-React keeps the state of a component only once it has committed. A lane created in
-a component whose first render suspends is thrown away with that render, and so is
-the request it started.
-
-**Don't** let the nearest boundary sit above the lane:
-
-```tsx
-<Suspense fallback={<Skeleton />}>
-  <LaneProvider>      {/* created again on every attempt */}
-    <TaskPage />      {/* suspends → React retries from the boundary */}
-  </LaneProvider>
-</Suspense>
-```
-
-Every retry finds an empty lane and loads again: the fallback stays up and the
-requests repeat. `useState(createLane)` in a component of your own behaves the
-same.
-
-**Do** put a boundary below it, so the provider can commit while its readers wait:
-
-```tsx
-<LaneProvider>
-  <Suspense fallback={<Skeleton />}>
-    <TaskPage />
-  </Suspense>
-</LaneProvider>
-```
-
-A lane created in an event handler — a team switch — is safe anywhere: it arrives
-as a state update, which React keeps across retries.
-
 ## Keys & the loader
 
 The two inputs to `useLane`: the **key** that identifies a read, and the
@@ -525,7 +492,8 @@ shape — see
 ### Don't drop the abort signal
 
 **Don't** ignore the `signal` the loader is handed — a superseded request keeps
-running:
+running. No reader waits for it, but the network and your server still do the
+work:
 
 ```tsx
 useLane({ key: ["user", id], loader: () => fetchUser(id) });

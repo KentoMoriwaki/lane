@@ -6,6 +6,14 @@ All notable changes to `use-lane` are documented here. The format is based on
 
 ## [Unreleased]
 
+### Documentation
+
+- **`LaneProvider` needs a `<Suspense>` inside it.** A read that suspends the
+  provider's first render with no boundary in between discards the provider's
+  own lane with it, so the loader is called in a tight loop and the tree never
+  commits. The API reference now says so and where the boundary goes, and the
+  Next.js guide says which reads need one.
+
 ## [0.10.0] - 2026-11-27
 
 ### Added

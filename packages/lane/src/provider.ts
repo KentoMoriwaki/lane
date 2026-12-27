@@ -85,7 +85,12 @@ export function LaneProvider({
   refresh,
   children,
 }: LaneProviderProps) {
-  // Both created once, never re-created: refs, not state.
+  // Both created once per *committed* provider. Until the first commit React may
+  // discard this fiber, refs included: a read below that suspends with no
+  // `<Suspense>` in between takes the provider with it, and the retry starts
+  // over on a new, empty lane — so the load restarts and the tree never commits.
+  // State would be discarded the same way. The boundary has to come from the
+  // app (docs/api-reference.md, "Keep a Suspense boundary inside the provider").
   const defaultLaneRef = React.useRef<Lane>(undefined);
   const lane = providedLane ?? (defaultLaneRef.current ??= createLane());
 

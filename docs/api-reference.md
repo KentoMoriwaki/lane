@@ -1732,12 +1732,20 @@ collected publication.
 ### `update` / `updateAll`
 
 Derive the next value from the current one. Fulfilled entries update
-immediately; pending entries chain the updater onto the in-flight promise;
-rejected or missing entries are left unchanged (`update` returns `undefined`).
+immediately — the updater runs during the call; pending entries chain the updater
+onto the in-flight promise; rejected or missing entries are left unchanged
+(`update` returns `undefined`).
 `update` adopts the in-flight result, so it does **not** abort the read. An
 updater that throws or rejects is skipped: updates queued behind it run on the
 value it was given, and if it was the last one the key keeps that value, with the
 failure as [`error`](#lanereadt).
+
+An updater that leaves a fulfilled value as it was writes nothing: no reader is
+notified, an `error` stays, and the value is as old as before. "As it was" goes by
+content, so `list.filter(…)` that removes nothing counts, and `updateAll` over a
+whole family only disturbs the entries it changed. Return a new object for a
+change; one made in place and handed back looks like no change at all. An updater
+that returns a promise is always a write, since the result is not known in time.
 
 ```ts
 type LaneUpdater<T> = (current: T, entry: LaneEntryInfo) => T | Promise<T>;

@@ -738,14 +738,33 @@ function updateLaneEntry<T>(
     return undefined;
   }
 
-  const info = { key: entry.key, keyId: entry.keyId };
+  const info = entryInfo(entry);
+  const settled = settledReads.get(promise) as LaneRead<T> | undefined;
   // Chained onto the load, not onto the promise its readers hold: once released
   // that one carries a later value, which this updater was not asked to update.
   // An external wait has no load of its own — whatever ends it is its outcome.
   const base = (cache.waiting ? undefined : cache.inFlight?.base()) ?? promise;
-  const valueOrPromise = base.then((current) =>
-    updater((current as LaneRead<T>).data, info),
-  );
+  let valueOrPromise: LaneValue<T>;
+
+  if (settled) {
+    try {
+      valueOrPromise = updater(settled.data, info);
+    } catch (error: unknown) {
+      valueOrPromise = Promise.reject(error);
+    }
+
+    // Nothing to write, so nothing to say: a value derived from the one held is
+    // no news about how fresh it is, or about the `error` beside it. By content,
+    // like every other write — a `filter` that removed nothing is a new array.
+    if (Object.is(replaceEqualDeep(settled.data, valueOrPromise), settled.data)) {
+      return promise as Promise<LaneRead<T>>;
+    }
+  } else {
+    valueOrPromise = base.then((current) =>
+      updater((current as LaneRead<T>).data, info),
+    );
+  }
+
   // The updater adopts the in-flight result, so the previous controller must
   // stay un-aborted and keeps guarding the chained cache.
   const updated = setEntryCache(
@@ -958,6 +977,15 @@ function startWarmClock(
 }
 
 /**
+ * What each settled read resolved to, for {@link updateLaneEntry} to look at
+ * without waiting. Beside the promise rather than on it: a promise the store was
+ * handed carries no stamps of Lane's own (see {@link instrumentedValue}). And
+ * keyed by it, so an external entry's value is still held by nothing but its
+ * promise.
+ */
+const settledReads = new WeakMap<Promise<unknown>, LaneRead<unknown>>();
+
+/**
  * A promise for a value already in hand, fulfilled before it is returned:
  * `status` and `value` written at creation with no microtask in between, so
  * `use()` reads it in the very render that receives it.
@@ -1009,7 +1037,9 @@ function setEntryCache<T>(
     const settledAt = elapsedNow();
     const value = shareWithLastFulfilled(entry, valueOrPromise);
     rememberFulfilled(state, entry, settledAt, value);
-    const settled = instrumentedValue<LaneRead<T>>(settledRead(entry, value));
+    const read = settledRead(entry, value);
+    const settled = instrumentedValue<LaneRead<T>>(read);
+    settledReads.set(settled, read);
 
     entry.cache = {
       cancelled: false,
@@ -1186,7 +1216,10 @@ function setEntryCache<T>(
   );
 
   const held = new Promise<unknown>((resolve, reject) => {
-    own.then(resolve, reject);
+    own.then((read) => {
+      settledReads.set(held, read);
+      resolve(read);
+    }, reject);
 
     cache.inFlight = {
       base: () => (replaced ? own.catch(() => replaced) : own),

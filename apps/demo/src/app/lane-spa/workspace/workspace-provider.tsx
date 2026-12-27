@@ -1,95 +1,63 @@
 "use client";
 
-import { createLane, LaneProvider, useLaneInstance } from "use-lane";
+import { LaneProvider } from "use-lane";
 import type { CurrentUser } from "@/server/api";
 import * as React from "react";
 import type { WorkspaceCtx } from "@/app/lane-spa/api/client";
 
 type WorkspaceContextValue = {
   ctx: WorkspaceCtx;
-  userId: string;
-  sessionUser: CurrentUser;
+  /** Empty until one is picked: the API then answers for the user's first team. */
   activeTeamId: string;
-  isSignedIn: boolean;
-  signOut: () => void;
-  signIn: () => void;
   setActiveTeamId: (teamId: string) => void;
+  /** Who signed out, for the sign-in screen to offer. `null` while signed in. */
+  signedOutUser: CurrentUser | null;
+  signOut: (user: CurrentUser) => void;
+  signIn: () => void;
 };
 
 const WorkspaceContext = React.createContext<WorkspaceContextValue | null>(null);
 
 export function ClientWorkspaceProvider({
-  initialUser,
-  initialTeamId,
   children,
 }: {
-  initialUser: CurrentUser;
-  initialTeamId: string;
   children: React.ReactNode;
 }) {
-  const [userId] = React.useState(initialUser.id);
-  // Every team has a lane of its own: `loaderMeta` is not part of any key, and a
-  // lane that outlived its team would keep answering `["tasks"]` with the old
-  // team's. Not `lane.removeAll`: a removed key that is still on screen is read
-  // again at once, for the team being left.
-  //
-  // The first team takes the lane from above. This component appears while the
-  // boundary around it is still loading, and until React has committed it, it may
-  // start over and discard a lane created here, with the requests it has sent.
-  const bootstrapLane = useLaneInstance();
-  const [team, setTeam] = React.useState({
-    id: initialTeamId,
-    lane: bootstrapLane,
-  });
-  const [isSignedIn, setIsSignedIn] = React.useState(true);
+  const [activeTeamId, setActiveTeamId] = React.useState("");
+  const [signedOutUser, setSignedOutUser] = React.useState<CurrentUser | null>(
+    null,
+  );
 
-  const setActiveTeamId = React.useCallback((teamId: string) => {
-    setTeam({ id: teamId, lane: createLane() });
-  }, []);
-
-  const signOut = React.useCallback(() => {
-    const lane = createLane();
-    setTeam((current) => ({ id: current.id, lane }));
-    setIsSignedIn(false);
-  }, []);
-
-  const signIn = React.useCallback(() => {
-    setIsSignedIn(true);
-  }, []);
-
+  // No user id: the API knows who is asking. Here that is its seeded user; in a
+  // real app, whoever the cookie belongs to.
   const ctx = React.useMemo<WorkspaceCtx>(
-    () => ({ userId, teamId: team.id }),
-    [userId, team.id],
+    () => ({ userId: "", teamId: activeTeamId }),
+    [activeTeamId],
   );
 
   const value = React.useMemo<WorkspaceContextValue>(
     () => ({
-      activeTeamId: team.id,
+      activeTeamId,
       ctx,
-      isSignedIn,
-      sessionUser: initialUser,
       setActiveTeamId,
-      signIn,
-      signOut,
-      userId,
+      signedOutUser,
+      signIn: () => setSignedOutUser(null),
+      signOut: setSignedOutUser,
     }),
-    [
-      ctx,
-      initialUser,
-      isSignedIn,
-      setActiveTeamId,
-      signIn,
-      signOut,
-      team.id,
-      userId,
-    ],
+    [activeTeamId, ctx, signedOutUser],
   );
 
   return (
     <WorkspaceContext.Provider value={value}>
-      {/* The `key` resets what lives below: the filters and the open task name
-          things in one team. */}
-      <LaneProvider key={team.id} lane={team.lane} loaderMeta={ctx}>
+      {/* Every team and session has a lane of its own. `loaderMeta` is not part of
+          any key, so a lane that outlived its team would keep answering
+          `["tasks"]` with the old team's. The filters and the open task live below
+          and start over too. Not `lane.removeAll`: a removed key that is still on
+          screen is read again at once, for the team being left. */}
+      <LaneProvider
+        key={signedOutUser ? "signed-out" : activeTeamId}
+        loaderMeta={ctx}
+      >
         {children}
       </LaneProvider>
     </WorkspaceContext.Provider>

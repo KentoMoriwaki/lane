@@ -34,10 +34,10 @@ export type WorkspaceViewController = {
 };
 
 export function Workspace() {
-  const { isSignedIn } = useWorkspace();
+  const { signedOutUser } = useWorkspace();
 
-  if (!isSignedIn) {
-    return <SignInScreen />;
+  if (signedOutUser) {
+    return <SignInScreen user={signedOutUser} />;
   }
 
   return <WorkspaceUrlShell />;
@@ -243,6 +243,7 @@ export function WorkspaceShell({
                         error instanceof Error ? error.message : undefined
                       }
                       onRetry={() => {
+                        lane.invalidate(workspaceReads.currentUser().key);
                         lane.invalidate(workspaceReads.tasks(filters).key);
                         retry();
                       }}

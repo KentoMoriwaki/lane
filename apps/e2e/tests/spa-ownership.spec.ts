@@ -12,11 +12,15 @@ const SPA_VARIANTS = [
     path: "/lane-spa",
     shellTestId: "lane-spa-workspace-shell",
     shellLabel: "Loading Lane SPA workspace",
+    // Nothing above the workspace waits for a read, so a navigation goes straight
+    // to its own frame, with a skeleton per section.
+    instantly: (page: Page) => page.getByRole("button", { name: "New task" }),
   },
   {
     path: "/react-query",
     shellTestId: "react-query-spa-workspace-shell",
     shellLabel: "Loading React Query SPA workspace",
+    instantly: (page: Page) => page.getByLabel("Loading React Query SPA workspace"),
   },
 ] as const;
 
@@ -42,6 +46,7 @@ for (const variant of SPA_VARIANTS) {
     const html = await response.text();
 
     expect(html).toContain(`data-testid="${variant.shellTestId}"`);
+    expect(html).toContain(`aria-label="${variant.shellLabel}"`);
     expect(html).not.toContain(ACME_TASK);
     expect(html).not.toContain("Maya Chen");
 
@@ -59,8 +64,7 @@ for (const variant of SPA_VARIANTS) {
     await page.goto("/");
     await instant(page, async () => {
       await page.locator(`a[href="${variant.path}"]`).click();
-      await expect(page.getByTestId(variant.shellTestId)).toBeVisible();
-      await expect(page.getByLabel(variant.shellLabel)).toBeVisible();
+      await expect(variant.instantly(page)).toBeVisible();
     });
 
     await expect(taskRow(page, ACME_TASK)).toBeVisible();
@@ -227,6 +231,9 @@ test("Lane SPA reads nothing for a session that is signing out", async ({
   await page.waitForLoadState("networkidle");
 
   expect(requests).toEqual([]);
+
+  await page.getByRole("button", { name: "Continue as Maya" }).click();
+  await expect(taskRow(page, ACME_TASK)).toBeVisible();
 });
 
 test("Lane SPA keeps a newer title draft when an earlier save completes", async ({

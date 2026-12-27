@@ -1,10 +1,7 @@
 "use client";
 
-import { LaneProvider, useLane } from "use-lane";
 import * as React from "react";
 import { EMPTY_FILTERS, type TaskFilters } from "@/app/lane-spa/api/endpoints";
-import { workspaceReads } from "@/app/lane-spa/api/lane-reads";
-import { NO_SESSION } from "@/lib/lane-meta";
 import {
   ClientWorkspaceProvider,
   useWorkspace,
@@ -35,39 +32,22 @@ const getServerSnapshot = () => false;
 
 function BrowserWorkspaceApp() {
   return (
-    // The bootstrap read runs before there is a session to read with, so this
-    // lane carries the session-less meta. `ClientWorkspaceProvider` re-provides
-    // it with the real one for the first team, and replaces it for the next.
-    <LaneProvider loaderMeta={NO_SESSION}>
+    <ClientWorkspaceProvider>
+      {/* Below the provider: a read that suspended the provider's first render
+          would discard its lane, and load again on every attempt. */}
       <React.Suspense fallback={<ClientOnlyWorkspaceFallback />}>
-        <ClientOnlyWorkspaceBootstrap />
+        <ClientOnlyWorkspace />
       </React.Suspense>
-    </LaneProvider>
-  );
-}
-
-function ClientOnlyWorkspaceBootstrap() {
-  // The workspace's own read, not a restatement of it: the entry this seeds is
-  // the one `useCurrentUser` reads later, because it is literally the same read.
-  const currentUser = React.use(useLane(workspaceReads.currentUser()).promise)
-    .data;
-
-  return (
-    <ClientWorkspaceProvider
-      initialUser={currentUser}
-      initialTeamId={currentUser.defaultTeamId}
-    >
-      <ClientOnlyWorkspace />
     </ClientWorkspaceProvider>
   );
 }
 
 function ClientOnlyWorkspace() {
-  const { isSignedIn } = useWorkspace();
+  const { signedOutUser } = useWorkspace();
   const view = useLocalWorkspaceView();
 
-  if (!isSignedIn) {
-    return <SignInScreen />;
+  if (signedOutUser) {
+    return <SignInScreen user={signedOutUser} />;
   }
 
   return <WorkspaceShell view={view} />;

@@ -19,8 +19,8 @@ import type { WorkspaceCtx } from "@/lib/lane-meta";
 
 export function requestOptions(ctx: WorkspaceCtx) {
   const headers: Record<string, string> = {};
-  // Empty ids are omitted so the API can apply its mock default user on the
-  // very first server request, before the current user is known.
+  // Empty ids are omitted: the API then answers for its seeded user, and for that
+  // user's first team.
   if (ctx.userId) headers["x-user-id"] = ctx.userId;
   if (ctx.teamId) headers["x-team-id"] = ctx.teamId;
   return {

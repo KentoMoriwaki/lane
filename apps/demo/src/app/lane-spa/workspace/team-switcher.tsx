@@ -29,11 +29,11 @@ export function TeamSwitcher() {
 
   const switchTeam = React.useCallback(
     (teamId: string) => {
-      if (teamId !== activeTeamId) {
+      if (teamId !== active?.id) {
         setActiveTeamId(teamId);
       }
     },
-    [activeTeamId, setActiveTeamId],
+    [active?.id, setActiveTeamId],
   );
 
   return (

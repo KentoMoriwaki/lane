@@ -94,6 +94,10 @@ export function useCreateTask() {
   const lane = useLaneInstance();
 
   return React.useCallback(async (input: CreateTaskInput): Promise<Task> => {
+    // For the "mine" lists. Already loaded, so this hands back what the lane has.
+    const { data: user } = await lane.prefetch(workspaceReads.currentUser(), {
+      loaderMeta: ctx,
+    });
     const task = await createTask(ctx, input);
     // The key carries what its entry holds, so the publication is checked
     // against `Task` — and needs nothing but the key.
@@ -101,7 +105,7 @@ export function useCreateTask() {
     lane.updateAll<Task[]>(["tasks"], (tasks, entry) => {
       const filters = taskFiltersFromEntry(entry);
       return filters
-        ? insertTaskIntoMatchingList(tasks, task, filters, ctx.userId)
+        ? insertTaskIntoMatchingList(tasks, task, filters, user.id)
         : tasks;
     });
     scheduleDerivedWorkspaceRefresh(lane, {

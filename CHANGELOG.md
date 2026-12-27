@@ -32,6 +32,15 @@ All notable changes to `use-lane` are documented here. The format is based on
   now tells React that it is fulfilled, as one from `set(key, value)` already did.
   A `useLanesAll` batch still suspends once.
 
+- **An `external` key that nobody publishes now reaches the error boundary on a
+  first mount.** A reader that was still on its first fallback never got
+  `LaneExternalTimeoutError`: it stayed on the fallback and waited again, every
+  10 seconds. The store dropped the failure the moment it happened, and React
+  reads the key again before it reports an error, so that read started a new wait.
+  The failure is now kept for one second. A retry after that is a fresh wait with
+  a fresh `refresh`, as before; to retry sooner, `invalidate` the key first.
+  Readers that had already mounted were not affected.
+
 - **A failed write keeps the value it replaced.** When a `set(key, promise)` or an
   `update` failed, the key went back to its last fulfilled value, which is not
   always what it was holding:
@@ -79,8 +88,8 @@ All notable changes to `use-lane` are documented here. The format is based on
   key holds the result as soon as the call returns.
 
 - Raised the size budgets: `store without React (design guard)` from 2.93 kB to
-  3.2 kB (measured 3.18 kB), `LaneProvider` + `useLane` from 4.45 kB to 4.7 kB
-  (4.63 kB), everything from 6.01 kB to 6.2 kB (6.13 kB). The first three
+  3.25 kB (measured 3.21 kB), `LaneProvider` + `useLane` from 4.45 kB to 4.7 kB
+  (4.68 kB), everything from 6.01 kB to 6.2 kB (6.15 kB). The first four
   fixes above account for the growth.
 
 ### Documentation
@@ -96,8 +105,8 @@ All notable changes to `use-lane` are documented here. The format is based on
   other, publishing overlapping saves in the order they arrive, and
   `onlyIf: "settled"` after a mutation.
 
-- The README's size figures were out of date. `LaneProvider` + `useLane` is 4.6 kB,
-  not 3.8 kB, and everything is 6.1 kB, not 5.4 kB.
+- The README's size figures were out of date. `LaneProvider` + `useLane` is 4.7 kB,
+  not 3.8 kB, and everything is 6.2 kB, not 5.4 kB.
 
 ## [0.10.0] - 2026-11-27
 

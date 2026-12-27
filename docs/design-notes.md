@@ -564,10 +564,10 @@ promises that settle late are ignored by comparing cache-object identity.
 whole rather than shaken statement-by-statement out of a shared bundle. Two
 numbers follow from that, and they are the ones `size-limit` holds in CI —
 minified, Brotli-compressed, `react` / `react-dom` external. The typical
-`LaneProvider` + `useLane` import is about **4.63 kB**, and importing *every*
-export is about **6.13 kB**. The corresponding budgets are 4.7 / 6.2 kB, and the
-store-only guard is 3.2 kB; keeping what a failed write replaced is what last
-moved them.
+`LaneProvider` + `useLane` import is about **4.68 kB**, and importing *every*
+export is about **6.15 kB**. The corresponding budgets are 4.7 / 6.2 kB, and the
+store-only guard is 3.25 kB; keeping what a failed write replaced is what last
+moved the first two.
 
 ## Design bias
 

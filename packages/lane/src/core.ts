@@ -499,6 +499,16 @@ function askOwner(state: LaneState, entry: LaneEntry): void {
 export const REASK_INTERVAL = 2_000;
 
 /**
+ * How long an external key keeps a wait that timed out before the next read of
+ * it is a fresh one. Long enough for React to report it: a reader that never
+ * committed is retried from scratch and reads the key again, so a rejection
+ * dropped at once would be answered with a new wait and nobody would ever see
+ * it. Short enough that a person pressing "retry" is past it. The store cannot
+ * tell the two reads apart; only the time between them differs.
+ */
+export const REJECTION_HOLD = 1_000;
+
+/**
  * An ask can be lost on its way: a `router.refresh()` is aborted by a
  * navigation that starts while it is in flight, which is what a mutation that
  * invalidates and then navigates does in one breath. The wait it was meant to
@@ -511,7 +521,7 @@ export const REASK_INTERVAL = 2_000;
  * looks again every {@link REASK_INTERVAL} and asks once more. A wait nobody is
  * subscribed to (a hidden tree's, a departed reader's) is not re-asked for: its
  * reveal reads and asks for itself. Bounded by the wait's own timeout: a
- * rejected wait is cleared and no longer waiting, so the looking stops.
+ * rejected wait is settled, so the looking stops.
  *
  * Nothing here tracks whether an ask *completed* — `refresh` returns `void`
  * and a publication need not carry this key. It only keeps asking while
@@ -1130,12 +1140,24 @@ function setEntryCache<T>(
       settle({ at: elapsedNow(), kind: "rejected" });
 
       // An external key's failure is "nobody answered", never an answer, so it
-      // is not kept: the readers holding this promise are rejected, and the
-      // entry is left with no cache so the next read — a retry from an error
-      // boundary, a reveal — makes a fresh wait and asks again instead of
-      // being handed back a rejection that has already been reported.
+      // is not kept: the entry is left with no cache, so the next read — a retry
+      // from an error boundary, a reveal — makes a fresh wait and asks again.
       if (entry.external) {
-        entry.cache = undefined;
+        const drop = () => {
+          if (entry.cache === cache) {
+            entry.cache = undefined;
+          }
+        };
+
+        // A wait that timed out stays until it has been reported (see
+        // {@link REJECTION_HOLD}), with `held` riding along because the entry
+        // holds it weakly. A failed write goes at once: its caller has the
+        // error, and a reader still on its fallback goes back to waiting.
+        if (cache.waiting) {
+          setTimeout(drop, REJECTION_HOLD, held);
+        } else {
+          drop();
+        }
       }
 
       // This throw unmounts the reader, so wrap the error to carry the key to

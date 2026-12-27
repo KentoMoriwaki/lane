@@ -947,8 +947,9 @@ reach.
   [under `<Activity>` and router keep-alive](./consistency.md#activity).
 - **After ~10 seconds with no publication**, it rejects with
   [`LaneExternalTimeoutError`](#laneexternaltimeouterror) to your Error
-  Boundary, and the entry keeps no cache — the next read is a fresh wait with a
-  fresh ask, so an error boundary's retry is a real retry.
+  Boundary. The entry drops the failure a second later, and the next read after
+  that is a fresh wait with a fresh ask, so an error boundary's retry is a real
+  retry.
 
 **A key holds its latest publication, wherever it is read.** If two routes
 publish the same key and the user navigates back to the first, its readers show
@@ -993,9 +994,12 @@ the message against what the publisher seeds.
 
 Two runtime behaviors worth knowing:
 
-- **The rejection is reported and dropped.** The readers holding the wait are
-  rejected; the entry is then left with no cache, so the next read of it starts
-  a fresh wait and a fresh ask instead of being handed the failure again.
+- **The rejection is reported, then dropped.** The readers holding the wait are
+  rejected, and for one second every read of the key gets the same failure:
+  React starts a reader that never finished mounting over from scratch, and that
+  read has to fail for the error to reach your boundary. After that the entry has
+  no cache, so the next read starts a fresh wait and a fresh ask. To retry sooner
+  than that, `lane.invalidate(error.key)` before resetting the boundary.
 - **An errored reader does not heal itself.** React error boundaries stay on
   their error UI once they have caught, so a screen that can hit this error
   needs a reset path (a retry button that remounts the boundary, or a boundary
@@ -1638,8 +1642,8 @@ answers nothing and composes with everything.
 load, and the failure it can get —
 [`LaneExternalTimeoutError`](#laneexternaltimeouterror) — already carries the
 same `key` for identification, so wrapping would only add a layer to unwrap.
-Recovery is a re-read: the entry keeps no cache after a timeout, so remounting
-the boundary starts a fresh wait and a fresh ask.
+Recovery is a re-read: the entry drops the failure a second after the timeout,
+so remounting the boundary starts a fresh wait and a fresh ask.
 
 **It does not survive the server.** React replaces an error thrown while
 rendering on the server with a digest before the client sees it, so a fallback

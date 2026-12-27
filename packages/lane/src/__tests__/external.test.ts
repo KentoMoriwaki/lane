@@ -20,7 +20,7 @@ import * as React from "react";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, expectTypeOf, it, vi } from "vitest";
-import { REASK_INTERVAL, setExternalRefFactory } from "../core";
+import { REASK_INTERVAL, REJECTION_HOLD, setExternalRefFactory } from "../core";
 import { readOrCreate } from "./test-utils";
 import {
   createLane,
@@ -187,7 +187,24 @@ describe("the external wait", () => {
     expect(message).toContain("refresh");
   });
 
-  it("keeps no rejection: the next read is a fresh wait", async () => {
+  it("hands the rejection to the reads that follow at once", async () => {
+    vi.useFakeTimers();
+
+    const lane = createLane();
+    const waiting = readOrCreate<string>(lane, ["task", "t1"], external);
+    track(waiting);
+
+    await vi.advanceTimersByTimeAsync(EXTERNAL_TIMEOUT);
+    await flushMicrotasks();
+
+    // React's retry of a reader that never committed is one of these, and it
+    // reads more than once: a fresh wait here is a failure nobody ever sees.
+    expect(readOrCreate<string>(lane, ["task", "t1"], external)).toBe(waiting);
+    await vi.advanceTimersByTimeAsync(REJECTION_HOLD - 1);
+    expect(readOrCreate<string>(lane, ["task", "t1"], external)).toBe(waiting);
+  });
+
+  it("does not keep the rejection: a later read is a fresh wait", async () => {
     vi.useFakeTimers();
 
     const lane = createLane();
@@ -196,6 +213,7 @@ describe("the external wait", () => {
     await vi.advanceTimersByTimeAsync(EXTERNAL_TIMEOUT);
     await flushMicrotasks();
     expect(waiting.status).toBe("rejected");
+    await vi.advanceTimersByTimeAsync(REJECTION_HOLD);
 
     // A rejection an external key kept would be sticky in the one place it must
     // not be: an error boundary's retry, and a reveal, are both re-reads, and
@@ -211,6 +229,34 @@ describe("the external wait", () => {
 
     expect(retried.status).toBe("fulfilled");
     expect(retried.value).toEqual({ revision: expect.any(Number), data: "late" });
+  });
+
+  it("takes a publication or an invalidation while the rejection is held", async () => {
+    vi.useFakeTimers();
+
+    const lane = createLane();
+
+    for (const id of ["published", "invalidated"]) {
+      track(readOrCreate<string>(lane, ["task", id], external));
+    }
+    await vi.advanceTimersByTimeAsync(EXTERNAL_TIMEOUT);
+    await flushMicrotasks();
+
+    const snapshots: LaneHydrationSnapshots = {
+      entries: [{ key: ["task", "published"], data: "late" }],
+    };
+    hydrateMany(lane, snapshots);
+    lane.invalidate(["task", "invalidated"]);
+
+    const held = readOrCreate<string>(lane, ["task", "published"], external);
+    const waiting = readOrCreate<string>(lane, ["task", "invalidated"], external);
+    expect(track(waiting).status).toBe("pending");
+    await expect(held).resolves.toMatchObject({ data: "late" });
+
+    // What replaced the rejection is not the rejection's to drop.
+    await vi.advanceTimersByTimeAsync(REJECTION_HOLD);
+    expect(readOrCreate<string>(lane, ["task", "published"], external)).toBe(held);
+    expect(readOrCreate<string>(lane, ["task", "invalidated"], external)).toBe(waiting);
   });
 });
 
@@ -660,6 +706,8 @@ describe("the owner-ask", () => {
     await flushMicrotasks();
     expect(waiting.status).toBe("rejected");
     expect(refresh).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(REJECTION_HOLD);
 
     // The rejection was reported and dropped, so the retry (an error boundary's,
     // a reveal's) is a fresh wait with a fresh ask rather than the same failure
@@ -1288,6 +1336,84 @@ describe("an external reader", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it.each([
+    ["", (element: React.ReactElement) => element],
+    [" in StrictMode", strict],
+  ])("reaches the error boundary when nothing is ever published%s", async (_, wrap) => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const refresh = vi.fn();
+    const lane = createLane({ refresh });
+    const container = mount();
+    const render = (attempt: number) =>
+      act(async () => {
+        container.root.render(
+          wrap(
+            React.createElement(ErrorBoundary, { key: attempt }, externalApp(lane)),
+          ),
+        );
+        await settlePromiseHandlers();
+      });
+
+    await render(1);
+    expect(container.element.textContent).toBe("loading");
+
+    // The reader never committed, so React's retry starts it over and it reads
+    // the key again: that read has to be handed the failure, not a new wait.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(EXTERNAL_TIMEOUT);
+      await settlePromiseHandlers();
+    });
+    expect(container.element.textContent).toBe("error: LaneExternalTimeoutError");
+
+    // A retry is still a real one: it waits again, and takes what arrives.
+    await act(() => vi.advanceTimersByTimeAsync(REJECTION_HOLD));
+    await render(2);
+    expect(container.element.textContent).toBe("loading");
+
+    await act(async () => {
+      hydrateMany(lane, {
+        entries: [{ key: ["task", "t1"], data: "late" }],
+      });
+      await settlePromiseHandlers();
+    });
+    expect(container.element.textContent).toBe("late");
+  });
+
+  it("goes on waiting when a write to the unpublished key fails", async () => {
+    vi.useFakeTimers();
+
+    const lane = createLane();
+    const container = mount();
+
+    await act(async () => {
+      container.root.render(
+        React.createElement(ErrorBoundary, null, externalApp(lane)),
+      );
+      await settlePromiseHandlers();
+    });
+
+    // The failure is the writer's to handle. The reader asked for the
+    // publication, which may well be on its way.
+    await act(async () => {
+      const failed = new Error("save failed");
+      await expect(
+        lane.set(["task", "t1"], Promise.reject(failed)),
+      ).rejects.toBe(failed);
+      await settlePromiseHandlers();
+    });
+    expect(container.element.textContent).toBe("loading");
+
+    await act(async () => {
+      hydrateMany(lane, {
+        entries: [{ key: ["task", "t1"], data: "published" }],
+      });
+      await settlePromiseHandlers();
+    });
+    expect(container.element.textContent).toBe("published");
+  });
+
   it("mounts on the seed a boundary above it published", async () => {
     vi.useFakeTimers();
 
@@ -1814,6 +1940,23 @@ function Probe({ spec }: { spec: LaneExternalReadSpec<string> }) {
     { "data-testid": "value" },
     React.use(promise).data,
   );
+}
+
+class ErrorBoundary extends React.Component<
+  { children?: React.ReactNode },
+  { error: Error | undefined }
+> {
+  state: { error: Error | undefined } = { error: undefined };
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  render() {
+    return this.state.error
+      ? `error: ${this.state.error.name}`
+      : this.props.children;
+  }
 }
 
 function Fallback() {

@@ -63,8 +63,8 @@ function ClientOnlyWorkspaceBootstrap() {
 }
 
 function ClientOnlyWorkspace() {
-  const { activeTeamId, isSignedIn } = useWorkspace();
-  const view = useLocalWorkspaceView(activeTeamId);
+  const { isSignedIn } = useWorkspace();
+  const view = useLocalWorkspaceView();
 
   if (!isSignedIn) {
     return <SignInScreen />;
@@ -73,7 +73,7 @@ function ClientOnlyWorkspace() {
   return <WorkspaceShell view={view} />;
 }
 
-function useLocalWorkspaceView(activeTeamId: string): WorkspaceViewController {
+function useLocalWorkspaceView(): WorkspaceViewController {
   const [filters, setFiltersState] = React.useState<TaskFilters>({
     ...EMPTY_FILTERS,
   });
@@ -81,16 +81,6 @@ function useLocalWorkspaceView(activeTeamId: string): WorkspaceViewController {
     null,
   );
   const [isPending, startTransition] = React.useTransition();
-
-  // Filters and the open task name things in one team. Reset during render, so
-  // the next team's first render never asks its server for the last one's task —
-  // and not with a `key`, which would show every fallback again.
-  const [viewTeamId, setViewTeamId] = React.useState(activeTeamId);
-  if (viewTeamId !== activeTeamId) {
-    setViewTeamId(activeTeamId);
-    setFiltersState({ ...EMPTY_FILTERS });
-    setSelectedTaskId(null);
-  }
 
   const setFilters = React.useCallback((nextFilters: TaskFilters) => {
     startTransition(() => {

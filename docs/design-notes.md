@@ -451,7 +451,7 @@ scoped matching.
 client state (a deleted entity), so its notification is urgent rather than
 transition-preserving. It is not how a session ends: a reader still on screen
 reads a removed key again, with the session it still has. A session is a lane, and
-ends when the lane is swapped.
+ends when the lane is replaced.
 
 ## A read is a value, not three arguments
 

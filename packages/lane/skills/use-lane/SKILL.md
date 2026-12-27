@@ -97,9 +97,9 @@ task touches that rule.
   supply it at `<LaneProvider loaderMeta={ctx}>`, and read it as `loader({ meta })`.
   A read's arguments then stay exactly what decides its key. The obligation: the
   meta is **not part of the key**, so nothing invalidates when it changes — scope
-  what it owns into the key, or give each team / session its own `createLane()` and
-  swap `lane` and `loaderMeta` together in a transition. `removeAll` is not a
-  substitute: keys on screen are read again with the old meta.
+  what it owns into the key, or give each team / session a lane of its own with
+  `<LaneProvider key={teamId}>`. `removeAll` is not a substitute: keys on screen are
+  read again with the old meta.
   → `references/api-reference.md#laneregister--what-loaders-are-handed-besides-the-key`
 - **Seed hydration with `laneSnapshot(read, data)`,** not an object literal. A
   literal's `key` is an untyped `LaneKey`, so a mismatched pair compiles and seeds

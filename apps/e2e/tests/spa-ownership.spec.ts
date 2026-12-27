@@ -199,6 +199,9 @@ test("Lane SPA switches team without asking about, or showing, the old one", asy
   await expect(page.getByText(ACME_TASK)).toHaveCount(0);
   await expect(detailTitle(page)).toHaveCount(0);
 
+  await taskRow(page, GROWTH_TASK).click();
+  await expect(detailTitle(page)).toHaveValue(GROWTH_TASK);
+
   await page.waitForLoadState("networkidle");
   expect(new Set(teamsAsked)).toEqual(new Set([GROWTH_TEAM_ID]));
 });

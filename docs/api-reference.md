@@ -441,13 +441,36 @@ batch's.
 Two reads of one key under different `loaderMeta` **name the same entry**, and
 whichever loaded first wins. Lane will not invalidate anything when the value
 changes, because it cannot know what the value owns. So either scope what it
-owns into the key, or give each value a lane of its own and change both together:
+owns into the key, or give each value a lane of its own:
 
 ```tsx
 // The keys omit teamId, so they only mean something inside one team's lane.
+<LaneProvider key={teamId} loaderMeta={{ userId, teamId }}>
+  <Suspense fallback={<AppSkeleton />}>
+    <App />
+  </Suspense>
+</LaneProvider>
+```
+
+A new `key` remounts the provider, and with it the lane it creates. Everything
+below starts over: the fallback shows, and local state such as the filters and the
+open item is gone, which is usually what another team's data needs. To end a
+session, change the key on sign-out as well.
+
+Put this provider where React commits it before its reads have loaded, or the lane
+it creates is discarded and the reads repeat. So keep the boundary inside the
+provider, and do not render it below another boundary that is still loading, such
+as one waiting for the current user. React holds back what replaces a fallback for
+up to 300 ms, and may start that render over in the meantime. There, create the
+lane above that boundary and pass it as `lane`.
+
+To keep the current team on screen until the next one has loaded, leave out the
+`key`, pass the lane yourself, and swap both in a transition. Local state survives
+that, so reset whatever names something in the old team.
+
+```tsx
 const [team, setTeam] = useState(() => ({ id: initialTeamId, lane: createLane() }));
 
-// In a transition: the current team stays up until the next one has loaded.
 const switchTeam = (id: string) => {
   const lane = createLane();
   startTransition(() => setTeam({ id, lane }));
@@ -455,9 +478,6 @@ const switchTeam = (id: string) => {
 
 <LaneProvider lane={team.lane} loaderMeta={{ userId, teamId: team.id }}>
 ```
-
-Give the reads a `<Suspense>` below the component that holds this state. React
-discards the state of a component that has not committed yet, and the lane with it.
 
 `removeAll` is not a substitute. A removed key that is on screen is read again at
 once, and its reader still holds the old `loaderMeta` — so the old team is asked
@@ -1772,7 +1792,7 @@ lane.removeAll(["project", projectId]); // the project and everything keyed unde
 A subscribed reader then reads the key again, with the loader and `loaderMeta` it
 has now. So take away what shows the entry as part of the same change, and do not
 use `removeAll` to end a session or switch teams: that asks the session being left
-for everything on screen. Swap the lane instead — see
+for everything on screen. Give each its own lane instead — see
 [the one obligation](#the-one-obligation-it-is-not-part-of-the-key).
 
 Removal drops the entry's **last fulfilled value** along with its cached promise,

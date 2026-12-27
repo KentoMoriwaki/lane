@@ -194,7 +194,7 @@ export function Sidebar({
               <DropdownMenuItem disabled>{user.email}</DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem
-                onClick={signOut}
+                onClick={() => signOut(user)}
                 className="text-rose focus:bg-rose/10 focus:text-rose [&_svg]:text-rose"
               >
                 <LogOut className="size-4" />

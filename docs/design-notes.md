@@ -59,7 +59,7 @@ for the scope and React upstream references.
 Two deliberate exceptions keep the claim honest: an initial load with no prior
 value suspends to a Suspense fallback — a transition can only preserve UI that
 already exists — and `remove` is urgent rather than transition-preserving, so
-stale data cannot linger after sign-out or a team switch.
+an entity that is gone cannot linger on screen.
 
 ## Cancelling is for reads you own
 
@@ -304,7 +304,7 @@ clears the cached promise, not the value) and disappears with the entry — on
 holding. So a loader must always define what a first load means, and `remove`
 genuinely forgets: it drops the last fulfilled value along with the cache, so
 neither stale-on-error nor the next loader's `current` can serve removed data
-back after a sign-out.
+back.
 
 ## A failed load falls back before it rejects
 
@@ -460,8 +460,10 @@ canonical id for lookup but compares key *segments*, not raw string prefixes, fo
 scoped matching.
 
 `remove` is distinct from invalidation: it means the entry no longer belongs in
-client state (sign out, team switch, deleted entity), so its notification is
-urgent rather than transition-preserving.
+client state (a deleted entity), so its notification is urgent rather than
+transition-preserving. It is not how a session ends: a reader still on screen
+reads a removed key again, with the session it still has. A session is a lane, and
+ends when the lane is replaced.
 
 ## A read is a value, not three arguments
 

@@ -49,6 +49,12 @@ All notable changes to `use-lane` are documented here. The format is based on
   invalidated or removed.** The abandoned wait never settled, so the publication
   that followed could not reach a reader that had not committed yet.
 
+- **The guides give each team or session a lane of its own**, with
+  `<LaneProvider key={teamId}>`. They said to `removeAll` the keys a session owns.
+  A removed key that is on screen is read again at once with the old `loaderMeta`,
+  so the new team could keep showing the old team's data. The migration guide also showed `invalidate(["users"])` matching every
+  list; `invalidate` matches one exact key, and it now uses `invalidateAll`.
+
 ### Changed
 
 - **What `await lane.prefetch()` sees when its load is superseded no longer

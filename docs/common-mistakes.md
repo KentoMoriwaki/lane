@@ -455,8 +455,9 @@ lane.set(taskLanes.detail(task.id).key, task); // no context needed
 ```
 
 The obligation that comes with it: the meta is **not part of the key**, so nothing
-invalidates when it changes. Scope what it owns into the key, or drop those keys
-on a switch — `lane.removeAll(["tasks"])`. See
+invalidates when it changes. Scope what it owns into the key, or give each value a
+lane of its own with `<LaneProvider key={teamId}>`. Do not reach for `removeAll`:
+keys on screen are read again with the old meta. See
 [`LaneRegister`](./api-reference.md#laneregister--what-loaders-are-handed-besides-the-key).
 
 ### Read a key once, then pass the value down

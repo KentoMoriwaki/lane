@@ -64,10 +64,16 @@ export function Sidebar({
   onViewChange?: (view: Partial<TaskFilters>) => void;
 }) {
   const active = activeKey(filters);
-  const user = React.use(useCurrentUser().promise).data;
-  const insights = React.use(useInsights().promise).data;
-  const projects = React.use(useProjects().promise).data;
-  const labels = React.use(useLabels().promise).data;
+  // Every read first, then every `use`: a `use` that suspends ends the render, so
+  // a read below it would not start until the one above had come back.
+  const userRead = useCurrentUser();
+  const insightsRead = useInsights();
+  const projectsRead = useProjects();
+  const labelsRead = useLabels();
+  const user = React.use(userRead.promise).data;
+  const insights = React.use(insightsRead.promise).data;
+  const projects = React.use(projectsRead.promise).data;
+  const labels = React.use(labelsRead.promise).data;
   const { signOut } = useWorkspace();
 
   return (

@@ -297,6 +297,59 @@ test("Lane SPA keeps a newer title draft when an earlier save completes", async 
   await expect(title).toHaveValue(newerDraft);
 });
 
+test("Lane SPA starts the reads of one component together", async ({ page }) => {
+  // Hold back the first read of the sidebar and of the detail: the ones after it
+  // must not be waiting for it.
+  const held: (() => void)[] = [];
+  const requested: string[] = [];
+  page.on("request", (request) => {
+    requested.push(new URL(request.url()).pathname);
+  });
+  await page.route(/\/api\/(insights|tasks\/[^/]+)$/, async (route) => {
+    await new Promise<void>((resolve) => held.push(resolve));
+    await route.continue();
+  });
+
+  await page.goto("/lane-spa");
+  await expect.poll(() => requested).toContain("/api/insights");
+  await expect.poll(() => requested).toContain("/api/projects");
+  await expect.poll(() => requested).toContain("/api/labels");
+  held.shift()?.();
+
+  await taskRow(page, ACME_TASK).click();
+  await expect.poll(() => requested).toContain("/api/members");
+  for (const release of held.splice(0)) {
+    release();
+  }
+
+  await expect(detailTitle(page)).toHaveValue(ACME_TASK);
+});
+
+test("Lane SPA refreshes the open detail with the rest", async ({ page }) => {
+  await page.goto("/lane-spa");
+  await taskRow(page, ACME_TASK).click();
+  await expect(detailTitle(page)).toHaveValue(ACME_TASK);
+  await page.waitForLoadState("networkidle");
+
+  const detailRead = page.waitForRequest((request) =>
+    /\/api\/tasks\/[^/]+$/.test(new URL(request.url()).pathname),
+  );
+  await page.getByRole("button", { name: "Refresh workspace" }).click();
+  await detailRead;
+});
+
+test("Relay refreshes a task list its store already has", async ({ page }) => {
+  await page.goto("/relay");
+  await expect(taskRow(page, ACME_TASK)).toBeVisible();
+  await page.waitForLoadState("networkidle");
+
+  const listRead = page.waitForRequest((request) =>
+    (request.postData() ?? "").includes("RelayTasksQuery"),
+  );
+  await page.getByRole("button", { name: "Refresh workspace" }).click();
+  await listRead;
+});
+
 test("React Query SPA converges a mutation with browser invalidation", async ({
   page,
 }) => {

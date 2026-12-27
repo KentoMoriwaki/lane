@@ -133,8 +133,9 @@ type LaneInFlight = {
 type LanePromiseCache = {
   /**
    * The promise for a client-owned entry; a weak reference for an external one
-   * (see {@link cacheSlot}). `entry.external` says how to read the slot;
-   * `markExternal` converts an existing slot, so the two cannot disagree.
+   * (see {@link cacheSlot}), made strong when a wait for its owner times out.
+   * `entry.external` says how to read the slot; `markExternal` converts an
+   * existing slot, so the two cannot disagree.
    */
   promise: Promise<unknown> | LaneWeakSlot<Promise<unknown>>;
   settlement: LanePromiseSettlement | undefined;
@@ -499,16 +500,6 @@ function askOwner(state: LaneState, entry: LaneEntry): void {
 export const REASK_INTERVAL = 2_000;
 
 /**
- * How long an external key keeps a wait that timed out before the next read of
- * it is a fresh one. Long enough for React to report it: a reader that never
- * committed is retried from scratch and reads the key again, so a rejection
- * dropped at once would be answered with a new wait and nobody would ever see
- * it. Short enough that a person pressing "retry" is past it. The store cannot
- * tell the two reads apart; only the time between them differs.
- */
-export const REJECTION_HOLD = 1_000;
-
-/**
  * An ask can be lost on its way: a `router.refresh()` is aborted by a
  * navigation that starts while it is in flight, which is what a mutation that
  * invalidates and then navigates does in one breath. The wait it was meant to
@@ -641,21 +632,18 @@ export function subscribeLane(
       return;
     }
 
-    if (entry.external) {
-      // Never timed out: the shell stays; reachability (checked on read) decides.
-      return;
-    }
-
     if (!entry.cache) {
-      // No cache and no subscribers: nothing worth keeping, drop now.
+      // No cache and no subscribers: nothing worth keeping, drop now — unless
+      // the key has moved on to another entry.
       if (state.entries.get(entry.keyId) === entry) {
-        state.entries.delete(entry.keyId);
+        cleanupEntry(state, entry);
       }
 
       return;
     }
 
     // Idle with a cache: retained until the departing reader's `gcTime` is up.
+    // Says nothing about an external value (see {@link isCollectable}).
     entry.evictAt = elapsedNow() + resolveGcTime(state, subscriber.gcTime?.());
     scheduleSweep(state);
   };
@@ -1139,24 +1127,17 @@ function setEntryCache<T>(
     if (!served) {
       settle({ at: elapsedNow(), kind: "rejected" });
 
-      // An external key's failure is "nobody answered", never an answer, so it
-      // is not kept: the entry is left with no cache, so the next read — a retry
-      // from an error boundary, a reveal — makes a fresh wait and asks again.
       if (entry.external) {
-        const drop = () => {
-          if (entry.cache === cache) {
-            entry.cache = undefined;
-          }
-        };
-
-        // A wait that timed out stays until it has been reported (see
-        // {@link REJECTION_HOLD}), with `held` riding along because the entry
-        // holds it weakly. A failed write goes at once: its caller has the
-        // error, and a reader still on its fallback goes back to waiting.
         if (cache.waiting) {
-          setTimeout(drop, REJECTION_HOLD, held);
+          // Kept like a client-owned key's failure, and for the same reason: a
+          // reader that never committed reads again before React reports the
+          // error, and a read cannot be told from a retry. Strongly, because
+          // nothing else holds it: no payload brought it and no reader kept it.
+          cache.promise = { deref: () => held };
         } else {
-          drop();
+          // A failed write is its caller's to handle. The readers were waiting
+          // for a publication, and one may still come: the next read waits again.
+          entry.cache = undefined;
         }
       }
 
@@ -1429,8 +1410,7 @@ function scheduleSweep(state: LaneState): void {
   let nearest: number | undefined;
 
   for (const entry of state.entries.values()) {
-    // External entries are not the lane's to collect: reachability decides.
-    if (entry.external || entry.evictAt === undefined) {
+    if (!isCollectable(entry)) {
       continue;
     }
 
@@ -1474,21 +1454,27 @@ function sweep(state: LaneState): void {
   state.sweepAt = undefined;
 
   for (const entry of [...state.entries.values()]) {
-    if (entry.external || entry.evictAt === undefined) {
-      continue;
-    }
-
-    if (now >= entry.evictAt) {
-      evictEntry(state, entry);
+    if (isCollectable(entry) && now >= entry.evictAt) {
+      removeEntryCache(entry)();
+      cleanupEntry(state, entry);
     }
   }
 
   scheduleSweep(state);
 }
 
-function evictEntry(state: LaneState, entry: LaneEntry): void {
-  removeEntryCache(entry)();
-  state.entries.delete(entry.keyId);
+/**
+ * Idle, and holding something that is the lane's to collect. An external value
+ * is not: reachability decides. A wait for one that timed out is, or a visit
+ * much later would open on the failure of the last one.
+ */
+function isCollectable(
+  entry: LaneEntry,
+): entry is LaneEntry & { evictAt: number } {
+  return (
+    entry.evictAt !== undefined &&
+    (!entry.external || entry.cache?.settlement?.kind === "rejected")
+  );
 }
 
 /**

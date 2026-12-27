@@ -20,7 +20,7 @@ import * as React from "react";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, expectTypeOf, it, vi } from "vitest";
-import { REASK_INTERVAL, REJECTION_HOLD, setExternalRefFactory } from "../core";
+import { REASK_INTERVAL, setExternalRefFactory } from "../core";
 import { readOrCreate } from "./test-utils";
 import {
   createLane,
@@ -187,37 +187,28 @@ describe("the external wait", () => {
     expect(message).toContain("refresh");
   });
 
-  it("hands the rejection to the reads that follow at once", async () => {
+  it("keeps the rejection until something retries the key", async () => {
     vi.useFakeTimers();
+    const refs = controllableRefs();
+    setExternalRefFactory(refs.factory);
 
     const lane = createLane();
     const waiting = readOrCreate<string>(lane, ["task", "t1"], external);
     track(waiting);
+    const unsubscribe = subscribe(lane, ["task", "t1"]);
 
     await vi.advanceTimersByTimeAsync(EXTERNAL_TIMEOUT);
     await flushMicrotasks();
 
-    // React's retry of a reader that never committed is one of these, and it
-    // reads more than once: a fresh wait here is a failure nobody ever sees.
-    expect(readOrCreate<string>(lane, ["task", "t1"], external)).toBe(waiting);
-    await vi.advanceTimersByTimeAsync(REJECTION_HOLD - 1);
-    expect(readOrCreate<string>(lane, ["task", "t1"], external)).toBe(waiting);
-  });
-
-  it("does not keep the rejection: a later read is a fresh wait", async () => {
-    vi.useFakeTimers();
-
-    const lane = createLane();
-    const waiting = track(readOrCreate<string>(lane, ["task", "t1"], external));
-
+    // React's retry of a reader that never committed is a read like any other,
+    // so a read must not restart the wait: the failure would never be reported.
+    // Nor may it be collected from under them, as an external value can be.
+    refs.collect();
     await vi.advanceTimersByTimeAsync(EXTERNAL_TIMEOUT);
-    await flushMicrotasks();
-    expect(waiting.status).toBe("rejected");
-    await vi.advanceTimersByTimeAsync(REJECTION_HOLD);
+    expect(readOrCreate<string>(lane, ["task", "t1"], external)).toBe(waiting);
 
-    // A rejection an external key kept would be sticky in the one place it must
-    // not be: an error boundary's retry, and a reveal, are both re-reads, and
-    // both need to end in a new ask rather than in the failure already reported.
+    lane.invalidateAll(["task"], { onlyIf: "rejected" });
+    setExternalRefFactory(undefined);
     const retried = track(readOrCreate<string>(lane, ["task", "t1"], external));
     await flushMicrotasks();
     expect(retried.status).toBe("pending");
@@ -229,34 +220,28 @@ describe("the external wait", () => {
 
     expect(retried.status).toBe("fulfilled");
     expect(retried.value).toEqual({ revision: expect.any(Number), data: "late" });
+    unsubscribe();
   });
 
-  it("takes a publication or an invalidation while the rejection is held", async () => {
+  it("replaces the rejection with a publication that comes late", async () => {
     vi.useFakeTimers();
 
     const lane = createLane();
-
-    for (const id of ["published", "invalidated"]) {
-      track(readOrCreate<string>(lane, ["task", id], external));
-    }
+    track(readOrCreate<string>(lane, ["task", "t1"], external));
     await vi.advanceTimersByTimeAsync(EXTERNAL_TIMEOUT);
     await flushMicrotasks();
 
     const snapshots: LaneHydrationSnapshots = {
-      entries: [{ key: ["task", "published"], data: "late" }],
+      entries: [{ key: ["task", "t1"], data: "late" }],
     };
     hydrateMany(lane, snapshots);
-    lane.invalidate(["task", "invalidated"]);
 
-    const held = readOrCreate<string>(lane, ["task", "published"], external);
-    const waiting = readOrCreate<string>(lane, ["task", "invalidated"], external);
-    expect(track(waiting).status).toBe("pending");
-    await expect(held).resolves.toMatchObject({ data: "late" });
-
-    // What replaced the rejection is not the rejection's to drop.
-    await vi.advanceTimersByTimeAsync(REJECTION_HOLD);
-    expect(readOrCreate<string>(lane, ["task", "published"], external)).toBe(held);
-    expect(readOrCreate<string>(lane, ["task", "invalidated"], external)).toBe(waiting);
+    // The recovery the docs give for a published key: nothing is broken any
+    // more, so it must not throw away what arrived.
+    lane.invalidate(["task", "t1"], { onlyIf: "rejected" });
+    await expect(
+      readOrCreate<string>(lane, ["task", "t1"], external),
+    ).resolves.toMatchObject({ data: "late" });
   });
 });
 
@@ -690,7 +675,7 @@ describe("the owner-ask", () => {
     expect(waiting.error).toBeInstanceOf(LaneExternalTimeoutError);
   });
 
-  it("asks again after a timeout, on the read that follows it", async () => {
+  it("asks again after a timeout once the key is invalidated", async () => {
     vi.useFakeTimers();
 
     const refresh = vi.fn();
@@ -707,11 +692,12 @@ describe("the owner-ask", () => {
     expect(waiting.status).toBe("rejected");
     expect(refresh).toHaveBeenCalledTimes(1);
 
-    await vi.advanceTimersByTimeAsync(REJECTION_HOLD);
 
-    // The rejection was reported and dropped, so the retry (an error boundary's,
-    // a reveal's) is a fresh wait with a fresh ask rather than the same failure
-    // handed back.
+    track(readOrCreate<string>(lane, ["task", "t1"], external));
+    await flushMicrotasks();
+    expect(refresh).toHaveBeenCalledTimes(1);
+
+    lane.invalidate(["task", "t1"]);
     const retried = track(readOrCreate<string>(lane, ["task", "t1"], external));
     await flushMicrotasks();
 
@@ -858,8 +844,8 @@ describe("the owner-ask", () => {
     expect(asked).toBeGreaterThan(1);
     expect(asked).toBeLessThanOrEqual(1 + EXTERNAL_TIMEOUT / REASK_INTERVAL);
 
-    // Rejected and cleared: nothing is waiting, so nothing is asked for until
-    // a read makes a fresh wait.
+    // Rejected: nothing is waiting, so nothing is asked for until the key is
+    // retried.
     await vi.advanceTimersByTimeAsync(REASK_INTERVAL * 2);
     await flushMicrotasks();
     expect(refresh).toHaveBeenCalledTimes(asked);
@@ -977,6 +963,46 @@ describe("converging on the answer", () => {
 });
 
 describe("retention of an external entry", () => {
+  it.each([
+    ["warmTime, when no reader ever committed", false],
+    ["gcTime, when the last reader leaves", true],
+  ])("collects a timed-out wait after its %s", async (_, committed) => {
+    vi.useFakeTimers();
+
+    const refresh = vi.fn();
+    const lane = createLane(
+      committed
+        ? { gcTime: 1_000, refresh, warmTime: Infinity }
+        : { gcTime: Infinity, refresh, warmTime: 1_000 },
+    );
+    const snapshots: LaneHydrationSnapshots = {
+      entries: [{ key: ["task", "t1"], data: "published" }],
+    };
+
+    hydrateMany(lane, snapshots);
+    const unsubscribe = committed
+      ? subscribe(lane, ["task", "t1"])
+      : undefined;
+    lane.invalidate(["task", "t1"]);
+
+    const failed = readOrCreate<string>(lane, ["task", "t1"], external);
+    track(failed);
+    await vi.advanceTimersByTimeAsync(EXTERNAL_TIMEOUT);
+    unsubscribe?.();
+    refresh.mockClear();
+
+    await vi.advanceTimersByTimeAsync(999);
+    expect(readOrCreate<string>(lane, ["task", "t1"], external)).toBe(failed);
+
+    await vi.advanceTimersByTimeAsync(1);
+    const revisit = track(readOrCreate<string>(lane, ["task", "t1"], external));
+    await flushMicrotasks();
+
+    // The shell outlived it: this is still a key with an owner to ask.
+    expect(revisit.status).toBe("pending");
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
   it("is exempt from the lane's own collection", async () => {
     vi.useFakeTimers();
 
@@ -1343,8 +1369,7 @@ describe("an external reader", () => {
     vi.useFakeTimers();
     vi.spyOn(console, "error").mockImplementation(() => {});
 
-    const refresh = vi.fn();
-    const lane = createLane({ refresh });
+    const lane = createLane();
     const container = mount();
     const render = (attempt: number) =>
       act(async () => {
@@ -1367,9 +1392,12 @@ describe("an external reader", () => {
     });
     expect(container.element.textContent).toBe("error: LaneExternalTimeoutError");
 
-    // A retry is still a real one: it waits again, and takes what arrives.
-    await act(() => vi.advanceTimersByTimeAsync(REJECTION_HOLD));
+    // Resetting the boundary only reads again. The retry is the invalidate.
     await render(2);
+    expect(container.element.textContent).toBe("error: LaneExternalTimeoutError");
+
+    lane.invalidate(["task", "t1"]);
+    await render(3);
     expect(container.element.textContent).toBe("loading");
 
     await act(async () => {

@@ -56,7 +56,7 @@ designed to own.
   global cache that needs rollback semantics.
 - **Minimal on purpose.** A typical `LaneProvider` + `useLane` import is about
   **4.7 kB** minified and Brotli-compressed, and importing *every* export costs
-  about **6.2 kB** — that is the whole ceiling. Lane stays small because it does not
+  about **6.1 kB** — that is the whole ceiling. Lane stays small because it does not
   reimplement the UI state machine React already ships, or the request layer your
   API client already owns.
 

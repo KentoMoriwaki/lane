@@ -48,12 +48,11 @@ export class LaneExternalTimeoutError extends Error {
  * as a publication that replaces this read, and the store hands it to whoever
  * was waiting the way it does for any displaced read (`LaneInFlight` in
  * core.ts). All that is left here is to give up — after {@link EXTERNAL_TIMEOUT}
- * it rejects with {@link LaneExternalTimeoutError}, and once that has been
- * reported the store drops it (`REJECTION_HOLD` in core.ts), so a later read
- * starts a fresh wait. An abort takes the timer with it and leaves the promise
- * unsettled. It never fetches: the loader is the owner's, and the ask for it is
- * the lane's `refresh` (see `askOwner` in core.ts), fired by the read rather
- * than from in here.
+ * it rejects with {@link LaneExternalTimeoutError}, which the store keeps like
+ * any failed load's error, until the key is invalidated. An abort takes the
+ * timer with it and leaves the promise unsettled. It never fetches: the loader is the owner's, and
+ * the ask for it is the lane's `refresh` (see `askOwner` in core.ts), fired by
+ * the read rather than from in here.
  */
 const externalLoader = (
   context: LaneLoaderContext<unknown>,

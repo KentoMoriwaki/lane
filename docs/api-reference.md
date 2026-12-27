@@ -947,8 +947,8 @@ reach.
   [under `<Activity>` and router keep-alive](./consistency.md#activity).
 - **After ~10 seconds with no publication**, it rejects with
   [`LaneExternalTimeoutError`](#laneexternaltimeouterror) to your Error
-  Boundary, and the entry keeps no cache — the next read is a fresh wait with a
-  fresh ask, so an error boundary's retry is a real retry.
+  Boundary. The failure stays until the key is invalidated or published, as a
+  failed load's does. See [retrying one](#retrying-an-external-timeout).
 
 **A key holds its latest publication, wherever it is read.** If two routes
 publish the same key and the user navigates back to the first, its readers show
@@ -993,13 +993,27 @@ the message against what the publisher seeds.
 
 Two runtime behaviors worth knowing:
 
-- **The rejection is reported and dropped.** The readers holding the wait are
-  rejected; the entry is then left with no cache, so the next read of it starts
-  a fresh wait and a fresh ask instead of being handed the failure again.
+- **Retrying takes an `invalidate` and a reset.** <a id="retrying-an-external-timeout"></a>
+  Resetting the boundary alone reads the key again and gets the same error, [for
+  the same reason as any failed read](#why-a-rejection-is-never-retried-by-a-read).
+  Invalidate the key first, and the next read is a fresh wait with a fresh ask:
+
+  ```tsx
+  <button
+    onClick={() => {
+      lane.invalidate(error.key, { onlyIf: "rejected" });
+      reset(); // your error boundary's own reset
+    }}
+  >
+    Retry
+  </button>
+  ```
+
+  `onlyIf: "rejected"` keeps a publication that arrived while the error was on
+  screen: the key is no longer broken, and the reset shows it.
 - **An errored reader does not heal itself.** React error boundaries stay on
-  their error UI once they have caught, so a screen that can hit this error
-  needs a reset path (a retry button that remounts the boundary, or a boundary
-  keyed on the route). The retry itself will ask and can succeed.
+  their error UI once they have caught, even if the publication arrives later,
+  so a screen that can hit this error needs a button like the one above.
 
 ### `useLanesAll(reads, options?)` — a batch read
 
@@ -1638,8 +1652,8 @@ answers nothing and composes with everything.
 load, and the failure it can get —
 [`LaneExternalTimeoutError`](#laneexternaltimeouterror) — already carries the
 same `key` for identification, so wrapping would only add a layer to unwrap.
-Recovery is a re-read: the entry keeps no cache after a timeout, so remounting
-the boundary starts a fresh wait and a fresh ask.
+Recovery is the same: [invalidate that key, then reset the
+boundary](#retrying-an-external-timeout).
 
 **It does not survive the server.** React replaces an error thrown while
 rendering on the server with a digest before the client sees it, so a fallback
@@ -2240,8 +2254,10 @@ adds an ask for a payload already in flight.
   write opens, so on the screen you are looking at the new value is held the
   moment it lands. The **shell** is what is never collected:
   `invalidate`, `remove`, and the sweep all leave it standing, so a key that has
-  been published stays a key an owner fills. Client-owned entries are untouched
-  by any of this.
+  been published stays a key an owner fills. A **timed-out wait** is not a value,
+  so `gcTime` and `warmTime` do apply to it: a visit long after the failure waits
+  again instead of opening on it. Client-owned entries are untouched by any of
+  this.
 
 ## Type exports
 

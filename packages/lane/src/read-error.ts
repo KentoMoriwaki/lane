@@ -10,9 +10,9 @@ import type { LaneKey } from "./types";
  * No lane instance or `retry()` is carried: a key answers no policy questions
  * and composes with everything.
  *
- * Only a client-owned read is wrapped: a published key is not the client's to
- * invalidate ({@link LaneOwnershipError}), so external failures keep their own
- * shape ({@link LaneExternalTimeoutError}, same `key` field). The `error` on a
+ * Only a client-owned read is wrapped: an external failure already names its key
+ * ({@link LaneExternalTimeoutError}, same `key` field), and recovers the same
+ * way. The `error` on a
  * *resolved* read is not wrapped either — that reader is still mounted with its
  * own `invalidate`. And it does not survive SSR: React digests server render
  * errors, so `error.key` recovery is client-side only.

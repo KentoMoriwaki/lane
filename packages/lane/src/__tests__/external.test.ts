@@ -187,19 +187,28 @@ describe("the external wait", () => {
     expect(message).toContain("refresh");
   });
 
-  it("keeps no rejection: the next read is a fresh wait", async () => {
+  it("keeps the rejection until something retries the key", async () => {
     vi.useFakeTimers();
+    const refs = controllableRefs();
+    setExternalRefFactory(refs.factory);
 
     const lane = createLane();
-    const waiting = track(readOrCreate<string>(lane, ["task", "t1"], external));
+    const waiting = readOrCreate<string>(lane, ["task", "t1"], external);
+    track(waiting);
+    const unsubscribe = subscribe(lane, ["task", "t1"]);
 
     await vi.advanceTimersByTimeAsync(EXTERNAL_TIMEOUT);
     await flushMicrotasks();
-    expect(waiting.status).toBe("rejected");
 
-    // A rejection an external key kept would be sticky in the one place it must
-    // not be: an error boundary's retry, and a reveal, are both re-reads, and
-    // both need to end in a new ask rather than in the failure already reported.
+    // React's retry of a reader that never committed is a read like any other,
+    // so a read must not restart the wait: the failure would never be reported.
+    // Nor may it be collected from under them, as an external value can be.
+    refs.collect();
+    await vi.advanceTimersByTimeAsync(EXTERNAL_TIMEOUT);
+    expect(readOrCreate<string>(lane, ["task", "t1"], external)).toBe(waiting);
+
+    lane.invalidateAll(["task"], { onlyIf: "rejected" });
+    setExternalRefFactory(undefined);
     const retried = track(readOrCreate<string>(lane, ["task", "t1"], external));
     await flushMicrotasks();
     expect(retried.status).toBe("pending");
@@ -211,6 +220,28 @@ describe("the external wait", () => {
 
     expect(retried.status).toBe("fulfilled");
     expect(retried.value).toEqual({ revision: expect.any(Number), data: "late" });
+    unsubscribe();
+  });
+
+  it("replaces the rejection with a publication that comes late", async () => {
+    vi.useFakeTimers();
+
+    const lane = createLane();
+    track(readOrCreate<string>(lane, ["task", "t1"], external));
+    await vi.advanceTimersByTimeAsync(EXTERNAL_TIMEOUT);
+    await flushMicrotasks();
+
+    const snapshots: LaneHydrationSnapshots = {
+      entries: [{ key: ["task", "t1"], data: "late" }],
+    };
+    hydrateMany(lane, snapshots);
+
+    // The recovery the docs give for a published key: nothing is broken any
+    // more, so it must not throw away what arrived.
+    lane.invalidate(["task", "t1"], { onlyIf: "rejected" });
+    await expect(
+      readOrCreate<string>(lane, ["task", "t1"], external),
+    ).resolves.toMatchObject({ data: "late" });
   });
 });
 
@@ -644,7 +675,7 @@ describe("the owner-ask", () => {
     expect(waiting.error).toBeInstanceOf(LaneExternalTimeoutError);
   });
 
-  it("asks again after a timeout, on the read that follows it", async () => {
+  it("asks again after a timeout once the key is invalidated", async () => {
     vi.useFakeTimers();
 
     const refresh = vi.fn();
@@ -661,9 +692,12 @@ describe("the owner-ask", () => {
     expect(waiting.status).toBe("rejected");
     expect(refresh).toHaveBeenCalledTimes(1);
 
-    // The rejection was reported and dropped, so the retry (an error boundary's,
-    // a reveal's) is a fresh wait with a fresh ask rather than the same failure
-    // handed back.
+
+    track(readOrCreate<string>(lane, ["task", "t1"], external));
+    await flushMicrotasks();
+    expect(refresh).toHaveBeenCalledTimes(1);
+
+    lane.invalidate(["task", "t1"]);
     const retried = track(readOrCreate<string>(lane, ["task", "t1"], external));
     await flushMicrotasks();
 
@@ -810,8 +844,8 @@ describe("the owner-ask", () => {
     expect(asked).toBeGreaterThan(1);
     expect(asked).toBeLessThanOrEqual(1 + EXTERNAL_TIMEOUT / REASK_INTERVAL);
 
-    // Rejected and cleared: nothing is waiting, so nothing is asked for until
-    // a read makes a fresh wait.
+    // Rejected: nothing is waiting, so nothing is asked for until the key is
+    // retried.
     await vi.advanceTimersByTimeAsync(REASK_INTERVAL * 2);
     await flushMicrotasks();
     expect(refresh).toHaveBeenCalledTimes(asked);
@@ -929,6 +963,46 @@ describe("converging on the answer", () => {
 });
 
 describe("retention of an external entry", () => {
+  it.each([
+    ["warmTime, when no reader ever committed", false],
+    ["gcTime, when the last reader leaves", true],
+  ])("collects a timed-out wait after its %s", async (_, committed) => {
+    vi.useFakeTimers();
+
+    const refresh = vi.fn();
+    const lane = createLane(
+      committed
+        ? { gcTime: 1_000, refresh, warmTime: Infinity }
+        : { gcTime: Infinity, refresh, warmTime: 1_000 },
+    );
+    const snapshots: LaneHydrationSnapshots = {
+      entries: [{ key: ["task", "t1"], data: "published" }],
+    };
+
+    hydrateMany(lane, snapshots);
+    const unsubscribe = committed
+      ? subscribe(lane, ["task", "t1"])
+      : undefined;
+    lane.invalidate(["task", "t1"]);
+
+    const failed = readOrCreate<string>(lane, ["task", "t1"], external);
+    track(failed);
+    await vi.advanceTimersByTimeAsync(EXTERNAL_TIMEOUT);
+    unsubscribe?.();
+    refresh.mockClear();
+
+    await vi.advanceTimersByTimeAsync(999);
+    expect(readOrCreate<string>(lane, ["task", "t1"], external)).toBe(failed);
+
+    await vi.advanceTimersByTimeAsync(1);
+    const revisit = track(readOrCreate<string>(lane, ["task", "t1"], external));
+    await flushMicrotasks();
+
+    // The shell outlived it: this is still a key with an owner to ask.
+    expect(revisit.status).toBe("pending");
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
   it("is exempt from the lane's own collection", async () => {
     vi.useFakeTimers();
 
@@ -1286,6 +1360,86 @@ describe("an external reader", () => {
     expect(container.element.textContent).toContain("server-1");
     expect(container.element.textContent).not.toContain("loading");
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([
+    ["", (element: React.ReactElement) => element],
+    [" in StrictMode", strict],
+  ])("reaches the error boundary when nothing is ever published%s", async (_, wrap) => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const lane = createLane();
+    const container = mount();
+    const render = (attempt: number) =>
+      act(async () => {
+        container.root.render(
+          wrap(
+            React.createElement(ErrorBoundary, { key: attempt }, externalApp(lane)),
+          ),
+        );
+        await settlePromiseHandlers();
+      });
+
+    await render(1);
+    expect(container.element.textContent).toBe("loading");
+
+    // The reader never committed, so React's retry starts it over and it reads
+    // the key again: that read has to be handed the failure, not a new wait.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(EXTERNAL_TIMEOUT);
+      await settlePromiseHandlers();
+    });
+    expect(container.element.textContent).toBe("error: LaneExternalTimeoutError");
+
+    // Resetting the boundary only reads again. The retry is the invalidate.
+    await render(2);
+    expect(container.element.textContent).toBe("error: LaneExternalTimeoutError");
+
+    lane.invalidate(["task", "t1"]);
+    await render(3);
+    expect(container.element.textContent).toBe("loading");
+
+    await act(async () => {
+      hydrateMany(lane, {
+        entries: [{ key: ["task", "t1"], data: "late" }],
+      });
+      await settlePromiseHandlers();
+    });
+    expect(container.element.textContent).toBe("late");
+  });
+
+  it("goes on waiting when a write to the unpublished key fails", async () => {
+    vi.useFakeTimers();
+
+    const lane = createLane();
+    const container = mount();
+
+    await act(async () => {
+      container.root.render(
+        React.createElement(ErrorBoundary, null, externalApp(lane)),
+      );
+      await settlePromiseHandlers();
+    });
+
+    // The failure is the writer's to handle. The reader asked for the
+    // publication, which may well be on its way.
+    await act(async () => {
+      const failed = new Error("save failed");
+      await expect(
+        lane.set(["task", "t1"], Promise.reject(failed)),
+      ).rejects.toBe(failed);
+      await settlePromiseHandlers();
+    });
+    expect(container.element.textContent).toBe("loading");
+
+    await act(async () => {
+      hydrateMany(lane, {
+        entries: [{ key: ["task", "t1"], data: "published" }],
+      });
+      await settlePromiseHandlers();
+    });
+    expect(container.element.textContent).toBe("published");
   });
 
   it("mounts on the seed a boundary above it published", async () => {
@@ -1814,6 +1968,23 @@ function Probe({ spec }: { spec: LaneExternalReadSpec<string> }) {
     { "data-testid": "value" },
     React.use(promise).data,
   );
+}
+
+class ErrorBoundary extends React.Component<
+  { children?: React.ReactNode },
+  { error: Error | undefined }
+> {
+  state: { error: Error | undefined } = { error: undefined };
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  render() {
+    return this.state.error
+      ? `error: ${this.state.error.name}`
+      : this.props.children;
+  }
 }
 
 function Fallback() {

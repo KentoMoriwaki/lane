@@ -1,5 +1,5 @@
 import { serializeKey } from "./keys";
-import { isPublication, markExternalLoader } from "./ownership";
+import { markExternalLoader } from "./ownership";
 import type { LaneExternalLoader, LaneKey, LaneLoaderContext } from "./types";
 
 /**
@@ -44,47 +44,27 @@ export class LaneExternalTimeoutError extends Error {
  * A real loader by design, so every read path stays one unconditional
  * `readOrCreate`.
  *
- * It resolves with the **next publication of the key** — React only retries a
- * suspended render when the promise it suspended on settles, so the value must
- * arrive through this promise; the store delivers it via the abort it fires
- * when replacing the read ({@link publicationReason}). After
- * {@link EXTERNAL_TIMEOUT} it rejects with {@link LaneExternalTimeoutError}
- * and the store drops the wait, so the next read starts a fresh one.
- * A non-publication abort (cancel, eviction) leaves the promise unsettled —
- * rejecting a discarded read would be an unhandled rejection. It never fetches:
- * the loader is the owner's, and the ask for it is the lane's `refresh` (see
- * `askOwner` in core.ts), fired by the read rather than from in here.
+ * It never resolves, because it has nothing to resolve with: the value arrives
+ * as a publication that replaces this read, and the store hands it to whoever
+ * was waiting the way it does for any displaced read (`LaneInFlight` in
+ * core.ts). All that is left here is to give up — after {@link EXTERNAL_TIMEOUT}
+ * it rejects with {@link LaneExternalTimeoutError} and the store drops the wait,
+ * so the next read starts a fresh one. An abort takes the timer with it and
+ * leaves the promise unsettled. It never fetches: the loader is the owner's, and
+ * the ask for it is the lane's `refresh` (see `askOwner` in core.ts), fired by
+ * the read rather than from in here.
  */
 const externalLoader = (
   context: LaneLoaderContext<unknown>,
 ): Promise<unknown> =>
-  new Promise<unknown>((resolve, reject) => {
+  new Promise<unknown>((_resolve, reject) => {
     const { key, signal } = context;
 
     const timer = setTimeout(() => {
-      done();
       reject(new LaneExternalTimeoutError(key, EXTERNAL_TIMEOUT));
     }, EXTERNAL_TIMEOUT);
 
-    // Whichever end arrives first takes the wait off the other.
-    function done(): void {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", onAbort);
-    }
-
-    // A publication abort carries the value being installed; any other abort
-    // carries none, so the promise is dropped unsettled.
-    function onAbort(): void {
-      const { reason } = signal;
-
-      done();
-
-      if (isPublication(reason)) {
-        resolve(reason.value);
-      }
-    }
-
-    signal.addEventListener("abort", onAbort);
+    signal.addEventListener("abort", () => clearTimeout(timer));
   });
 
 export const external = markExternalLoader(

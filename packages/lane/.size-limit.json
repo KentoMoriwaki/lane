@@ -7,7 +7,7 @@
       "react",
       "react-dom"
     ],
-    "limit": "2.93 kB"
+    "limit": "3.01 kB"
   },
   {
     "name": "typical: LaneProvider + useLane",

@@ -34,8 +34,11 @@ them has to.
 
 **An uncommitted mount is never pinned to a superseded promise.** A suspended
 fiber has not committed, so React re-runs its `useState` initializer on every
-retry. Whatever the store holds at the last retry is what renders — a mount
-cannot get stuck on a promise the store has moved past.
+retry, and whatever the store holds at the last retry is what renders. The retry
+does not have to wait for the old load: such a reader has no subscription to
+notify, so when `set`, `invalidate`, `remove`, or collection moves the key on,
+the store ends the promise it is suspended on. That holds whether or not the
+loader forwards its `signal`.
 
 **A pending promise is absorbed by Suspense.** `use()` tags a thenable the first
 time it sees one, so even a promise the store considers settled suspends the

@@ -124,9 +124,9 @@ describe("the external wait", () => {
     void readOrCreate<string>(lane, ["task", "t1"], loader);
     await flushMicrotasks();
 
-    // The publication channel rides the abort reason, and only an external
-    // entry's abort carries one: a client loader still sees the plain
-    // `AbortError` it has always seen when its read is superseded.
+    // The published value reaches whoever was waiting through the store, never
+    // through the signal: a client loader sees the plain `AbortError` it has
+    // always seen when its read is superseded.
     lane.set(["task", "t1"], "published");
 
     expect(signal?.aborted).toBe(true);
@@ -141,9 +141,9 @@ describe("the external wait", () => {
 
     await flushMicrotasks();
 
-    // An abort that carries no value has nothing to resolve with, so the wait is
-    // dropped rather than settled — rejecting it would be an unhandled rejection
-    // for a read the caller itself stopped. Its timer goes with it.
+    // A cancel leaves the cache in place and displaces nothing, so there is no
+    // later value to hand over: the wait is dropped rather than settled, and its
+    // timer goes with it.
     lane.cancel(["task", "t1"]);
     await vi.advanceTimersByTimeAsync(EXTERNAL_TIMEOUT * 2);
     await flushMicrotasks();
@@ -1097,8 +1097,12 @@ describe("retention of an external entry", () => {
       (task) => `${task}+edited`,
     );
 
+    // The seat takes the promise readers hold — the caller's `updated` reports
+    // the outcome of its own write instead (see `superseded-read.test.ts`).
     expect(publishedBy(snapshots)).toHaveLength(1);
-    expect(publishedBy(snapshots)?.[0]).toBe(updated);
+    expect(publishedBy(snapshots)?.[0]).toBe(
+      readOrCreate<string>(lane, ["task", "t1"], external),
+    );
     await expect(updated).resolves.toEqual({
       revision: expect.any(Number),
       data: "published+edited",
@@ -1122,10 +1126,12 @@ describe("retention of an external entry", () => {
       "page-3",
     ]);
 
+    const held = readOrCreate<string[]>(lane, ["tasks"], external);
+
     expect(publishedBy(snapshots)).toHaveLength(1);
-    expect(publishedBy(snapshots)?.[0]).toBe(appended);
-    expect(readOrCreate<string[]>(lane, ["tasks"], external)).toBe(appended);
-    await expect(appended).resolves.toEqual({
+    expect(publishedBy(snapshots)?.[0]).toBe(held);
+    await expect(held).resolves.toEqual(await appended);
+    await expect(held).resolves.toEqual({
       revision: expect.any(Number),
       data: ["page-1", "page-2", "page-3"],
     });

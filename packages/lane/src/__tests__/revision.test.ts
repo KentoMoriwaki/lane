@@ -140,21 +140,34 @@ describe("LaneRead.revision", () => {
     expect(teams.revision).not.toBe(tasks.revision);
   });
 
-  it("gives a displaced read a revision of its own", async () => {
+  it("gives a displaced write a revision of its own", async () => {
     const lane = createLane();
     const slow = deferred<string>();
 
-    const displaced = readOrCreate(lane, ["tasks"], () => slow.promise);
+    const displaced = lane.set(["tasks"], slow.promise);
     const replacement = await lane.set(["tasks"], "replacement");
 
-    slow.resolve("slow-loader");
+    slow.resolve("slow-write");
     const read = await displaced;
 
     // The late value never became the entry's content, so it must not answer
     // to the entry's revision — one number naming two values would let a
-    // reader that held the displaced promise mistake it for current.
-    expect(read.data).toBe("slow-loader");
+    // caller that held the displaced promise mistake it for current.
+    expect(read.data).toBe("slow-write");
     expect(read.revision).not.toBe(replacement.revision);
+  });
+
+  it("hands a displaced read's readers the replacement under its own revision", async () => {
+    const lane = createLane();
+
+    const displaced = readOrCreate(
+      lane,
+      ["tasks"],
+      () => new Promise<string>(() => {}),
+    );
+    const replacement = await lane.set(["tasks"], "replacement");
+
+    await expect(displaced).resolves.toEqual(replacement);
   });
 
   it("mints per publication on an external entry, identical content included", async () => {
@@ -187,15 +200,12 @@ describe("LaneRead.revision", () => {
     expect(second.revision).not.toBe(first.revision);
   });
 
-  it("resolves an external wait with a revision of its own", async () => {
+  it("resolves an external wait with the publication's own revision", async () => {
     const lane = createLane();
 
-    // The wait starts before any publication; the publication both displaces
-    // it and feeds it (through the abort reason), so its settlement lands on
-    // the displaced path and mints — the number differs from the store's for
-    // the same value, which external revisions permit ("same number ⇒ same
-    // value" is the only promise), and the reveal reconciliation converges
-    // the reader onto the store's promise anyway.
+    // The wait starts before any publication; the publication displaces it, and
+    // what it settles with is the store's own read rather than a copy — so a
+    // reader that kept the wait and one that re-read hold one identity.
     const waiting = readOrCreate<string>(lane, ["task", "t1"], external);
     await settlePromiseHandlers();
 
@@ -206,9 +216,7 @@ describe("LaneRead.revision", () => {
     const fromWait = await waiting;
     const fromStore = await readOrCreate<string>(lane, ["task", "t1"], external);
 
-    expect(fromWait.data).toBe("published");
-    expect(typeof fromWait.revision).toBe("number");
-    expect(fromStore.data).toBe("published");
-    expect(typeof fromStore.revision).toBe("number");
+    expect(fromWait).toEqual({ data: "published", revision: expect.any(Number) });
+    expect(fromStore).toEqual(fromWait);
   });
 });

@@ -1,0 +1,11 @@
+--- a/use-lane.ts
++++ b/use-lane.ts
+@@ -366,7 +366,7 @@
+     // Deliberately a synchronous setState; see the commit-invariant comment
+     // above.
+     // oxlint-disable-next-line react/react-compiler
+-    reconcileOnReveal(lane, keyId, sourceKey);
++    void reconcileOnReveal;
+ 
+     const open = subscriptionRef.current;
+ 

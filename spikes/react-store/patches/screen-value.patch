@@ -1,0 +1,115 @@
+--- a/core.ts
++++ b/core.ts
+@@ -62,6 +62,7 @@
+   onInvalidate?: LaneSubscription;
+   onInvalidationPending?: LaneInvalidationPendingSubscription;
+   onRemove?: LaneRemoveSubscription;
++  onCommitted?: (promise: Promise<unknown>) => void;
+   /**
+    * This reader's `gcTime`, read as it leaves (the only reader left to ask). A
+    * function: options are re-read every render without re-subscribing.
+@@ -177,6 +178,7 @@
+    * as long as the payload `hydrate.ts` keyed it by. See {@link tetherWrite}.
+    */
+   tether: LaneTether | undefined;
++  onScreen?: Promise<unknown>;
+ };
+ 
+ export const DEFAULT_GC_TIME = 5 * 60_000;
+@@ -550,6 +552,20 @@
+   return promise;
+ }
+ 
++/** render 中の read: 画面に出ている値があればそれ、無ければ最新 (無ければ読み込む) */
++export function readForRender(lane: Lane, keyId: string, key: LaneKey, loader: any, options?: LaneReadOptions): Promise<any> {
++  const entry = getLaneState(lane).entries.get(keyId);
++  if (entry && !entry.external && entry.onScreen && entry.subscribers.size > 0) return entry.onScreen;
++  return readOrCreate(lane, keyId, key, loader, options);
++}
++/** layout effect: この promise を描いた画面が commit された */
++export function commitRead(lane: Lane, keyId: string, promise: Promise<unknown> | undefined): void {
++  const entry = getLaneState(lane).entries.get(keyId);
++  if (!promise || !entry || entry.external || entry.onScreen === promise || entry.cache?.promise !== promise) return;
++  entry.onScreen = promise;
++  for (const s of [...entry.subscribers]) s.onCommitted?.(promise);
++}
++
+ export function invalidateEntry(
+   lane: Lane,
+   keyId: string,
+@@ -604,6 +620,7 @@
+     if (entry.subscribers.size > 0) {
+       return;
+     }
++    entry.onScreen = undefined;
+ 
+     if (entry.external) {
+       // Never timed out: the shell stays; reachability (checked on read) decides.
+@@ -675,6 +692,7 @@
+   // Drop `lastFulfilled` too: it feeds the stale-on-error fallback and the
+   // next loader's `current`, either of which would serve removed data back.
+   entry.lastFulfilled = undefined;
++  entry.onScreen = undefined;
+   notifyRemove(entry);
+   cleanupEntry(state, entry);
+ }
+--- a/use-lane.ts
++++ b/use-lane.ts
+@@ -14,6 +14,8 @@
+   invalidateEntry,
+   invalidationSource,
+   peekEntryPromise,
++  commitRead,
++  readForRender,
+   readOrCreate,
+   subscribeLane,
+ } from "./core";
+@@ -122,7 +124,7 @@
+     : undefined;
+   const [promise, setPromise] = useState<Promise<LaneRead<T>> | undefined>(() =>
+     loader !== undefined
+-      ? readOrCreate(lane, keyId, key, loader, readOptions)
++      ? readForRender(lane, keyId, key, loader, readOptions)
+       : undefined,
+   );
+   // The promise this reader has *adopted* — the last one it decided on, whether
+@@ -170,7 +172,7 @@
+   ) {
+     const nextPromise =
+       loader !== undefined
+-        ? readOrCreate(lane, keyId, key, loader, readOptions)
++        ? readForRender(lane, keyId, key, loader, readOptions)
+         : undefined;
+     effectivePromise = nextPromise;
+ 
+@@ -310,7 +312,7 @@
+       return;
+     }
+ 
+-    const nextPromise = readOrCreate(
++    const nextPromise = readForRender(
+       targetLane,
+       targetKeyId,
+       targetKey,
+@@ -364,6 +366,7 @@
+     // Deliberately a synchronous setState; see the commit-invariant comment
+     // above.
+     // oxlint-disable-next-line react/react-compiler
++    commitRead(lane, keyId, effectivePromise);
+     reconcileOnReveal(lane, keyId, sourceKey);
+ 
+     const open = subscriptionRef.current;
+@@ -403,11 +406,12 @@
+       onRemove: (entry) => {
+         onRemove(lane, entry.keyId, entry.key);
+       },
++      onCommitted: (next) => { adoptedRef.current = next as any; setPromise(next as any); },
+     });
+ 
+     // oxlint-disable-next-line react/react-compiler
+     subscriptionRef.current = { close, closed: false, keyId, lane };
+-  }, [enabled, lane, keyId, sourceKey]);
++  }, [enabled, lane, keyId, sourceKey, effectivePromise]);
+ 
+   // The *closing* half — deliberately passive. A re-suspension tears down
+   // layout effects but leaves passive ones mounted, so the subscription

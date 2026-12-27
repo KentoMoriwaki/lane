@@ -1,0 +1,202 @@
+--- a/core.ts
++++ b/core.ts
+@@ -1,3 +1,4 @@
++import * as React from "react";
+ import { elapsedNow } from "./clock";
+ import { isPrefixKey, serializeKey } from "./keys";
+ import {
+@@ -177,6 +178,8 @@
+    * as long as the payload `hydrate.ts` keyed it by. See {@link tetherWrite}.
+    */
+   tether: LaneTether | undefined;
++  /** external は所有しないので弱参照。読み手の state が強参照を持つ */
++  store?: { deref(): any };
+ };
+ 
+ export const DEFAULT_GC_TIME = 5 * 60_000;
+@@ -550,6 +553,17 @@
+   return promise;
+ }
+ 
++/** エントリの React store。無ければ最初の読み込みを初期値にして作る */
++export function storeFor(lane: Lane, keyId: string, key: LaneKey, loader: any, options?: LaneReadOptions): any {
++  const current = readOrCreate(lane, keyId, key, loader, options);
++  const entry = getLaneState(lane).entries.get(keyId)!;
++  const existing = entry.store?.deref();
++  if (existing) return existing;
++  const store = (React as any).unstable_createStore(current);
++  entry.store = entry.external ? new WeakRef(store) : { deref: () => store };
++  return store;
++}
++
+ export function invalidateEntry(
+   lane: Lane,
+   keyId: string,
+@@ -666,12 +680,14 @@
+   }
+ 
+   removeEntryCache(entry);
++  if (entry.subscribers.size === 0) entry.store = undefined;
+   notifyInvalidate(entry, source);
+   cleanupEntry(state, entry);
+ }
+ 
+ function removeLaneEntry(state: LaneState, entry: LaneEntry): void {
+   removeEntryCache(entry);
++  entry.store = undefined;
+   // Drop `lastFulfilled` too: it feeds the stale-on-error fallback and the
+   // next loader's `current`, either of which would serve removed data back.
+   entry.lastFulfilled = undefined;
+@@ -959,6 +975,7 @@
+       waiting: false,
+     };
+     startWarmClock(state, entry, options);
++    entry.store?.deref()?.set(settled);
+ 
+     return settled;
+   }
+@@ -1100,6 +1117,7 @@
+   guarded.catch(noop);
+   cache.promise = cacheSlot(entry, guarded);
+   entry.cache = cache;
++  entry.store?.deref()?.set(guarded);
+ 
+   return guarded;
+ }
+--- a/use-lane.ts
++++ b/use-lane.ts
+@@ -14,7 +14,7 @@
+   invalidateEntry,
+   invalidationSource,
+   peekEntryPromise,
+-  readOrCreate,
++  storeFor,
+   subscribeLane,
+ } from "./core";
+ import type { LaneInvalidationSource, LaneReadOptions } from "./core";
+@@ -120,9 +120,9 @@
+   const hydrationSource = external
+     ? use(LaneHydrationSourceContext)
+     : undefined;
+-  const [promise, setPromise] = useState<Promise<LaneRead<T>> | undefined>(() =>
++  const [promise, setPromise] = useState<any>(() =>
+     loader !== undefined
+-      ? readOrCreate(lane, keyId, key, loader, readOptions)
++      ? storeFor(lane, keyId, key, loader, readOptions)
+       : undefined,
+   );
+   // The promise this reader has *adopted* — the last one it decided on, whether
+@@ -134,7 +134,7 @@
+   // checks both.
+   const adoptedRef = useRef(promise);
+ 
+-  const adopt = (next: Promise<LaneRead<T>> | undefined) => {
++  const adopt = (next: any) => {
+     adoptedRef.current = next;
+     setPromise(next);
+   };
+@@ -170,7 +170,7 @@
+   ) {
+     const nextPromise =
+       loader !== undefined
+-        ? readOrCreate(lane, keyId, key, loader, readOptions)
++        ? storeFor(lane, keyId, key, loader, readOptions)
+         : undefined;
+     effectivePromise = nextPromise;
+ 
+@@ -185,6 +185,8 @@
+     setPromise(nextPromise);
+   }
+ 
++  if (effectivePromise !== undefined) effectivePromise = use(effectivePromise as any);
++
+   // The reactive form of the key for effects: one object identity per key, so
+   // effects re-run when the key changes and stay put across a republication.
+   const sourceKey = prevSource.key;
+@@ -202,7 +204,7 @@
+     }
+ 
+     const updatePromise = () => {
+-      adopt(readOrCreate(targetLane, targetKeyId, targetKey, loader, readOptions));
++      adopt(storeFor(targetLane, targetKeyId, targetKey, loader, readOptions));
+     };
+ 
+     if (source === "background") {
+@@ -223,7 +225,7 @@
+     }
+ 
+     adopt(
+-      readOrCreate(targetLane, targetKeyId, targetKey, loader, readOptions),
++      storeFor(targetLane, targetKeyId, targetKey, loader, readOptions),
+     );
+   });
+ 
+@@ -310,7 +312,7 @@
+       return;
+     }
+ 
+-    const nextPromise = readOrCreate(
++    const nextPromise = storeFor(
+       targetLane,
+       targetKeyId,
+       targetKey,
+--- a/use-lanes-all.ts
++++ b/use-lanes-all.ts
+@@ -1,6 +1,7 @@
+ "use client";
+ 
+ import {
++  use,
+   useEffect,
+   useEffectEvent,
+   useMemo,
+@@ -8,7 +9,7 @@
+   useState,
+   useTransition,
+ } from "react";
+-import { invalidateEntry, readOrCreate, subscribeLane } from "./core";
++import { invalidateEntry, storeFor, subscribeLane } from "./core";
+ import type { LaneReadOptions } from "./core";
+ import { serializeKey } from "./keys";
+ import { useLaneContext } from "./provider";
+@@ -94,6 +95,9 @@
+     setBuiltFrom(descriptors);
+   }
+ 
++  // メンバーごとに use(store) で「この描画に見えるべき promise」を取り、束ね直す
++  const shown = (promise as any[]).map((store) => use(store) as any);
++
+   // Only invalidated members re-fetch: `readOrCreate` reuses cached promises.
+   const refresh = useEffectEvent((urgent: boolean) => {
+     const apply = () =>
+@@ -204,7 +208,7 @@
+     [],
+   );
+ 
+-  return promise;
++  return aggregateOf(shown);
+ }
+ 
+ function toDescriptor<T, C>(read: LaneReadSpec<T, C>): Descriptor<T, C> {
+@@ -251,10 +255,9 @@
+   descriptors: Descriptor<T, C>[],
+   options: LaneUseOptions,
+   loaderMeta: LaneLoaderMeta,
+-): Promise<LaneRead<T>[]> {
+-  return aggregateOf(
+-    descriptors.map((d) =>
+-      readOrCreate(
++): any {
++  return descriptors.map((d) =>
++      storeFor(
+         lane,
+         d.keyId,
+         d.key,
+@@ -265,7 +268,6 @@
+           d.fallback as LaneReadOptions["fallback"],
+         ),
+       ),
+-    ),
+   );
+ }
+ 

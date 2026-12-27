@@ -1,0 +1,9 @@
+{
+  "name": "spike-react-store",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "jsdom": "29.1.1",
+    "vitest": "4.1.8"
+  }
+}

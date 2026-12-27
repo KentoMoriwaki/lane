@@ -223,33 +223,31 @@ So the demand splits, and each half already has somewhere to go:
   `initialData` is bought for. When a partial value genuinely should appear
   first, the caller has it in hand and `set` publishes it.
 
-## The store states what it knows synchronously, and nothing more
+## The store states what it knows, and nothing more
 
-A value that reaches the store as a value — `set(key, value)`, a
-`<LaneHydration>` seed — is wrapped in a promise that is fulfilled before it is
-returned, carrying `status` and `value`: React's promise cache protocol, written
-out in the `use` reference under
+`use()` suspends once on a promise it has never seen, to learn what it holds. An
+update that is not a transition has nowhere to wait for that: a reveal, which
+adopts the store's promise from a layout effect, or a click that mounts a reader
+of a warmed key. React commits the boundary's fallback, and the retry runs on a
+lane where fallbacks are throttled for 300ms — a third of a second announcing
+data as loading that was already in hand.
+
+So every fulfilled promise Lane hands a reader carries `status` and `value`:
+React's promise cache protocol, written out in the `use` reference under
 ["How to implement a promise cache"](https://react.dev/reference/react/use#how-to-implement-a-promise-cache).
-`use()` reads it in the render that receives it rather than suspending once to
-learn what it holds.
+A value that reaches the store as a value is stamped before it is returned; a
+load is stamped as it fulfills.
 
-That exists for the one path that cannot wait a microtask. A reveal adopts the
-store's promise from a layout effect, which is a synchronous update: React has
-nowhere to wait, so it commits the boundary's fallback, and the retry runs on a
-lane where fallbacks are throttled for 300ms. A value converged behind a hidden
-tree would spend a third of a second announcing itself as loading — for data
-that was already in hand when the tree was hidden.
+**Nothing is written before that.** `"pending"` would be a claim the store then
+owes a settlement for: React writes all three fields itself on a promise's first
+`use()`, and stops doing so the moment `status` is a string. A promise with no
+`status` is one React still tracks, so Lane stays out of the way until it has an
+answer. And the promise that `set(key, promise)` returns is the outcome of the
+caller's own work, not what readers hold, so it is not stamped at all.
 
-**A promise is passed through untouched**, and that is the more important half
-of the rule. A loader's result, `set(key, promise)`, an `update` chained onto
-one, a `prefetch` — each is somebody else's promise, and the store has nothing
-to say about it that it can say synchronously. Writing `"pending"` on one would
-be a claim the store then owes a settlement for; React already writes all three
-fields itself on a promise's first `use()`, and stops doing so the moment
-`status` is a string, so a store that starts the protocol must finish it. Lane
-declines to start. The cost is the ordinary one — a promise nothing has read
-suspends once — and it is only visible where the adoption is synchronous, which
-is the reveal, and where the fix is to hand the store a value instead.
+Loads used to be left alone too, on the grounds that they were somebody else's
+promise passed through. They no longer are: readers hold a promise the store
+makes and settles itself, so that a load the key has moved past can be ended.
 
 The same principle runs through the rest of the store: no `get`, no `peek`, and
 `update` chains onto the in-flight promise rather than racing it. Nothing here

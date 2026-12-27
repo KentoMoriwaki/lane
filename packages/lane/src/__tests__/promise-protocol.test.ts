@@ -6,25 +6,23 @@
  * and `use()` reads a settled one in the render that receives it instead of
  * suspending once to learn what it holds.
  *
- * Lane writes those fields in exactly one place — a value it was handed
- * synchronously, which is `set(key, value)` and a `<LaneHydration>` seed. That
- * covers the path that cannot wait a microtask: a reveal adopts the store's
- * promise from a layout effect, a synchronous update, so an unstamped promise
- * commits the boundary's fallback and comes back on a retry React throttles
- * fallbacks on for 300ms.
+ * Lane writes those fields on every fulfilled promise it hands a reader. A value
+ * it was handed synchronously — `set(key, value)`, a `<LaneHydration>` seed — is
+ * stamped at creation; a load is stamped as it fulfills. That covers the updates
+ * that cannot wait a microtask: a reveal adopting the store's promise from a
+ * layout effect, a click that mounts a reader of a warmed key outside a
+ * transition. There an unstamped promise commits the boundary's fallback and
+ * comes back on a retry React throttles fallbacks on for 300ms.
  *
- * A promise is left exactly as it arrived. A loader's result, `set(key,
- * promise)`, an `update` chain, `prefetch` — those are somebody else's promise
- * passed through, and the store has nothing to say about them that it can say
- * synchronously. React stamps them itself on their first `use()`, which is one
- * suspend later, and that is the accepted cost.
+ * Nothing is written before then, or on a rejection: `"pending"` would tell React
+ * to stop tracking the promise itself.
  */
 
 import * as React from "react";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { createLane, LaneProvider } from "../index";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { createLane, LaneProvider, useLane } from "../index";
 import { hydrateMany, publishedBy } from "../hydrate";
 import type { Lane, LaneHydrationSnapshots, LaneRead } from "../types";
 import {
@@ -118,8 +116,8 @@ describe("a value the store received synchronously", () => {
   });
 });
 
-describe("a promise the store was handed", () => {
-  it("carries no stamps of Lane's own, settled or not", async () => {
+describe("a promise that settles later", () => {
+  it("carries no stamps while it loads, and is fulfilled once it lands", async () => {
     const lane = createLane();
     const load = deferred<string>();
     const loaded = readOrCreate(lane, ["tasks"], () => load.promise);
@@ -128,21 +126,49 @@ describe("a promise the store was handed", () => {
     expect(stamps(loaded).status).toBeUndefined();
 
     load.resolve("v1");
-    await loaded;
+    const read = await loaded;
 
-    // Still nothing: the store never touched it, and nothing has `use()`d it,
-    // which is the only other thing that would write these fields.
-    expect(stamps(loaded).status).toBeUndefined();
-    expect(stamps(loaded).value).toBeUndefined();
+    expect(stamps(loaded).status).toBe("fulfilled");
+    expect(stamps(loaded).value).toBe(read);
   });
 
-  it("is left alone when set is given one rather than a value", async () => {
+  it("stamps what readers hold when set is given a promise", async () => {
     const lane = createLane();
-    const published = lane.set(["tasks"], Promise.resolve("v1"));
 
-    await published;
+    await lane.set(["tasks"], Promise.resolve("v1"));
+    const held = readOrCreate(lane, ["tasks"], async () => "unused");
+    const read = await held;
 
-    expect(stamps(published).status).toBeUndefined();
+    expect(read.data).toBe("v1");
+    expect(stamps(held).status).toBe("fulfilled");
+    expect(stamps(held).value).toBe(read);
+  });
+
+  it("keeps the value it settled with when the load it moved past comes back", async () => {
+    const lane = createLane();
+    const load = deferred<string>();
+    // Ignores its `signal`, so the discarded result arrives after all.
+    const held = readOrCreate(lane, ["tasks"], () => load.promise);
+
+    await settlePromiseHandlers();
+    lane.set(["tasks"], "written");
+    expect((await held).data).toBe("written");
+
+    load.resolve("discarded");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(stamps(held).value?.data).toBe("written");
+  });
+
+  it("carries no stamps when it rejects", async () => {
+    const lane = createLane();
+    const failed = readOrCreate(lane, ["tasks"], async () => {
+      throw new Error("offline");
+    });
+
+    await expect(failed).rejects.toThrow();
+
+    expect(stamps(failed).status).toBeUndefined();
   });
 });
 
@@ -172,7 +198,7 @@ describe("a synchronous adoption", () => {
     expect(fallbackRenders).toBeGreaterThan(0);
   });
 
-  it("shows the fallback for a settled prefetch nothing has read", async () => {
+  it("reads a settled prefetch without ever showing the fallback", async () => {
     const lane = createLane();
     const promise = lane.prefetch({
       key: ["tasks"],
@@ -181,16 +207,61 @@ describe("a synchronous adoption", () => {
 
     await promise;
 
-    // The boundary of the rule, pinned so the docs stay honest: warming runs a
-    // loader, so what the store holds is the loader's promise, and nothing has
-    // `use()`d it. React stamps it on the first `use()` — one suspend later,
-    // and this adoption is synchronous, so that suspend is a committed
-    // fallback. Warming saves the request; it does not buy a flash-free
-    // synchronous reveal. `set` the value, or have something read the key.
     const container = await renderAdoption(lane, promise);
 
     expect(container.textContent).toBe("warm");
+    expect(fallbackRenders).toBe(0);
+  });
+
+  it("shows the fallback for a prefetch still loading", async () => {
+    const lane = createLane();
+    const load = deferred<string>();
+    const promise = lane.prefetch({
+      key: ["tasks"],
+      loader: () => load.promise,
+    });
+
+    const container = await renderAdoption(lane, promise);
+
+    // Nothing to show yet, so this is the presentation a new appearance gets.
     expect(fallbackRenders).toBeGreaterThan(0);
+
+    await act(async () => {
+      load.resolve("warm");
+      await promise;
+    });
+    await vi.waitFor(() => expect(container.textContent).toBe("warm"));
+  });
+
+  it("opens a reader of a warmed key outside a transition without the fallback", async () => {
+    const lane = createLane();
+    const read = { key: ["tasks"], loader: vi.fn(async () => "warm") };
+    let open!: () => void;
+
+    function Reader() {
+      return React.use(useLane(read).promise).data;
+    }
+
+    function App() {
+      const [isOpen, setIsOpen] = React.useState(false);
+      open = () => setIsOpen(true);
+
+      return isOpen
+        ? React.createElement(
+            React.Suspense,
+            { fallback: React.createElement(Fallback) },
+            React.createElement(Reader),
+          )
+        : "closed";
+    }
+
+    const container = await renderIn(lane, React.createElement(App));
+    await lane.prefetch(read);
+    await act(async () => open());
+
+    expect(container.textContent).toBe("warm");
+    expect(fallbackRenders).toBe(0);
+    expect(read.loader).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -221,9 +292,23 @@ function Fallback() {
   return React.createElement("span", null, "loading");
 }
 
-async function renderAdoption(
+function renderAdoption(
   lane: Lane,
   promise: Promise<LaneRead<string>>,
+): Promise<HTMLElement> {
+  return renderIn(
+    lane,
+    React.createElement(
+      React.Suspense,
+      { fallback: React.createElement(Fallback) },
+      React.createElement(AdoptOnLayout, { promise }),
+    ),
+  );
+}
+
+async function renderIn(
+  lane: Lane,
+  children: React.ReactNode,
 ): Promise<HTMLElement> {
   const container = document.createElement("div");
   const root = createRoot(container);
@@ -232,16 +317,7 @@ async function renderAdoption(
   roots.push(root);
 
   await act(async () => {
-    root.render(
-      React.createElement(LaneProvider, {
-        lane,
-        children: React.createElement(
-          React.Suspense,
-          { fallback: React.createElement(Fallback) },
-          React.createElement(AdoptOnLayout, { promise }),
-        ),
-      }),
-    );
+    root.render(React.createElement(LaneProvider, { lane, children }));
     await settlePromiseHandlers();
   });
 

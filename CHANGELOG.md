@@ -25,6 +25,13 @@ All notable changes to `use-lane` are documented here. The format is based on
   of the key. Loads that `update` chained onto, and promises passed to `set`, are
   covered too.
 
+- **A read that has finished no longer shows a fallback first.** When a key had
+  loaded but nothing had read it yet — a finished `prefetch`, or a refetch that
+  landed behind a hidden `<Activity>` — mounting or revealing a reader outside a
+  transition showed the fallback for about 300ms before the value. The promise
+  now tells React that it is fulfilled, as one from `set(key, value)` already did.
+  A `useLanesAll` batch still suspends once.
+
 - **A failed write keeps the value it replaced.** When a `set(key, promise)` or an
   `update` failed, the key went back to its last fulfilled value, which is not
   always what it was holding:

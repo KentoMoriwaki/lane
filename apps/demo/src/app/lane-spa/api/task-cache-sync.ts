@@ -182,7 +182,8 @@ function matchesDueFilter(task: Task, dueFilter: NonNullable<TaskFilters["due"]>
   if (dueFilter === "today") {
     return new Date(due).toDateString() === new Date(now).toDateString();
   }
-  return due >= now && due <= now + 7 * 86_400_000;
+  // As the server's `isDueSoon`: closed work is not due.
+  return !isClosed(task) && due >= now && due <= now + 7 * 86_400_000;
 }
 
 function compareTasks(a: Task, b: Task): number {

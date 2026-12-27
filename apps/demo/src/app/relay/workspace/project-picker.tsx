@@ -114,7 +114,11 @@ function ProjectOptions({
   const { projects } = useLazyLoadQuery<projectPickerQuery>(
     projectsQuery,
     {},
-    { fetchPolicy: "store-or-network", fetchKey: listKey },
+    {
+      // A new key alone reads the store again; it has to be told to ask as well.
+      fetchPolicy: listKey === 0 ? "store-or-network" : "store-and-network",
+      fetchKey: listKey,
+    },
   );
 
   const trimmed = search.trim();

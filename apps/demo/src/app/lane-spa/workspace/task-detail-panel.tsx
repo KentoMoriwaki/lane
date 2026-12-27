@@ -87,9 +87,13 @@ function TaskDetail({
   onClose: () => void;
   onSelectTask: (taskId: string) => void;
 }) {
-  const task = React.use(useTask(taskId).promise).data;
-  const projects = React.use(useProjects().promise).data;
-  const members = React.use(useMembers().promise).data;
+  // Every read first, then every `use` — see `Sidebar`.
+  const taskRead = useTask(taskId);
+  const projectsRead = useProjects();
+  const membersRead = useMembers();
+  const task = React.use(taskRead.promise).data;
+  const projects = React.use(projectsRead.promise).data;
+  const members = React.use(membersRead.promise).data;
   const update = useUpdateTask(taskId);
   const addLabel = useAddTaskLabel(taskId);
   const removeLabel = useRemoveTaskLabel(taskId);

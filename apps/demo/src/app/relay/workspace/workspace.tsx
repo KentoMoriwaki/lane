@@ -307,7 +307,11 @@ function TasksPane({
   const data = useLazyLoadQuery<RelayTasksQuery>(
     tasksQuery,
     { filters: toGraphQLFilters(filters) },
-    { fetchKey: tasksKey, fetchPolicy: "store-or-network" },
+    {
+      fetchKey: tasksKey,
+      // A new key alone reads the store again; it has to be told to ask as well.
+      fetchPolicy: tasksKey === 0 ? "store-or-network" : "store-and-network",
+    },
   );
 
   return (

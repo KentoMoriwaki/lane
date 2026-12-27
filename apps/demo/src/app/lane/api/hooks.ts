@@ -302,34 +302,37 @@ type TaskList = InfiniteLaneValue<TaskPage, string | null>;
  * single-page version made (an edit never moves a row) extended one dimension.
  */
 function withRowPatched(list: TaskList, task: Task): TaskList {
-  return withPageHolding(list, task.id, (items) =>
+  return withPagesHolding(list, task.id, (items) =>
     items.map((row) => (row.id === task.id ? task : row)),
   );
 }
 
 function withoutRow(list: TaskList, taskId: string): TaskList {
-  return withPageHolding(list, taskId, (items) =>
+  return withPagesHolding(list, taskId, (items) =>
     items.filter((row) => row.id !== taskId),
   );
 }
 
-function withPageHolding(
+/**
+ * Pages, plural: each was cut when it was fetched, so a row that moved between
+ * two fetches is on both.
+ */
+function withPagesHolding(
   list: TaskList,
   taskId: string,
   rewrite: (items: Task[]) => Task[],
 ): TaskList {
-  const at = list.pages.findIndex((page) =>
-    page.items.some((row) => row.id === taskId),
-  );
+  const holds = (page: TaskPage) =>
+    page.items.some((row) => row.id === taskId);
 
-  if (at === -1) {
+  if (!list.pages.some(holds)) {
     return list;
   }
 
   return {
     ...list,
-    pages: list.pages.map((page, index) =>
-      index === at ? { ...page, items: rewrite(page.items) } : page,
+    pages: list.pages.map((page) =>
+      holds(page) ? { ...page, items: rewrite(page.items) } : page,
     ),
   };
 }

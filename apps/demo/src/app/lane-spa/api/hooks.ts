@@ -198,11 +198,9 @@ export function useWorkspaceRefresh() {
 
   const refresh = React.useCallback(() => {
     startRefresh(() => {
-      lane.invalidateAll(["tasks"]);
-      lane.invalidate(workspaceReads.insights().key);
-      lane.invalidate(workspaceReads.projects().key);
-      lane.invalidate(workspaceReads.labels().key);
-      lane.invalidate(workspaceReads.members().key);
+      // Everything the lane holds: a list of keys here would have to be kept in
+      // step with `workspaceReads` by hand.
+      lane.invalidateAll(() => true);
     });
   }, [lane]);
 

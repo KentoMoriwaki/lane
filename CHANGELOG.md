@@ -6,6 +6,8 @@ All notable changes to `use-lane` are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-27
+
 ### Added
 
 - **`updateAll` takes a typed prefix.** `laneKey<Task[]>(["tasks"])` says what every
@@ -66,8 +68,9 @@ All notable changes to `use-lane` are documented here. The format is based on
 - **The guides give each team or session a lane of its own**, with
   `<LaneProvider key={teamId}>`. They said to `removeAll` the keys a session owns.
   A removed key that is on screen is read again at once with the old `loaderMeta`,
-  so the new team could keep showing the old team's data. The migration guide also showed `invalidate(["users"])` matching every
-  list; `invalidate` matches one exact key, and it now uses `invalidateAll`.
+  so the new team could keep showing the old team's data. The migration guide
+  now uses `invalidateAll(["users"])` to match every list. `invalidate` matches
+  one exact key.
 
 ### Changed
 
@@ -97,8 +100,7 @@ All notable changes to `use-lane` are documented here. The format is based on
 
 - Raised the size budgets: `store without React (design guard)` from 2.93 kB to
   3.2 kB (measured 3.2 kB), `LaneProvider` + `useLane` from 4.45 kB to 4.7 kB
-  (4.66 kB), everything from 6.01 kB to 6.2 kB (6.14 kB). The first four
-  fixes above account for the growth.
+  (4.66 kB), everything from 6.01 kB to 6.2 kB (6.14 kB).
 
 ### Documentation
 
@@ -1557,7 +1559,8 @@ Initial public release.
 
 - React 19.2+ (`useEffectEvent`).
 
-[Unreleased]: https://github.com/KentoMoriwaki/lane/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/KentoMoriwaki/lane/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/KentoMoriwaki/lane/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/KentoMoriwaki/lane/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/KentoMoriwaki/lane/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/KentoMoriwaki/lane/compare/v0.8.0...v0.9.0

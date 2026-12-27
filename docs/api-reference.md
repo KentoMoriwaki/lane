@@ -483,10 +483,12 @@ of a codebase, the one that only writes:
 export const taskKeys = {
   detail: (id: string) => laneKey<Task>(["task", id]),
   list: (filters: TaskFilters) => laneKey<Task[]>(["tasks", filters]),
+  lists: laneKey<Task[]>(["tasks"]), // a prefix: what every key under it holds
 };
 
 // mutations.ts
 lane.set(taskKeys.detail(saved.id), saved); // checked, and nothing else imported
+lane.updateAll(taskKeys.lists, (list) => list.filter((t) => t.id !== id)); // Task[]
 ```
 
 A read can be built on an already-typed key — `laneRead({ key: taskKeys.detail(id),
@@ -502,8 +504,8 @@ Three things to know:
   loader; a `laneKey` type argument is the one place in Lane where you state a
   type by hand.
 - **A tagged key is a key.** Same array at runtime, same entry, same
-  serialization, accepted anywhere `LaneKey` is. Only `set` and `update` read
-  the tag.
+  serialization, accepted anywhere `LaneKey` is. Only `set`, `update`, and
+  `updateAll` read the tag.
 - **`laneKey` runs on the server too.** `use-lane` marks its React modules
   `"use client"` individually rather than marking the package, so `laneKey`,
   `laneRead`, and `createLane` are importable from a Server Component — including
@@ -1470,7 +1472,7 @@ type Lane = {
   set<T>(key: LanePlainKey, valueOrPromise: T | Promise<T>): Promise<LaneRead<T>>;
   update<T>(key: LaneKeyOf<T>, updater: LaneUpdater<T>): Promise<LaneRead<T>> | undefined;
   update<T>(key: LanePlainKey, updater: LaneUpdater<T>): Promise<LaneRead<T>> | undefined;
-  updateAll<T>(scope: LaneScope, updater: LaneUpdater<T>): Promise<LaneRead<T>>[];
+  updateAll<T>(scope: LaneScope, updater: LaneUpdater<T>): Promise<LaneRead<T>>[]; // T from a typed prefix
   remove(key: LaneKey): void;
   removeAll(scope: LaneScope): void;
   cancel(key: LaneKey): void;
@@ -1700,7 +1702,8 @@ Publish an authoritative value (or promise) to an exact key, then notify
 subscribers. Use it for server-confirmed data already in hand — e.g. a create or
 update response — so consumers do not re-fetch. Aborts any in-flight read for the
 key. Returns a promise for this write: given a promise, it settles when that one
-does, even if the key has moved on by then.
+does, even if the key has moved on by then. A promise that rejects leaves the key
+with [what the write replaced](#stale-on-error).
 
 ```ts
 const saved = await updateTask(id, input);
@@ -1731,9 +1734,20 @@ collected publication.
 ### `update` / `updateAll`
 
 Derive the next value from the current one. Fulfilled entries update
-immediately; pending entries chain the updater onto the in-flight promise;
-rejected or missing entries are left unchanged (`update` returns `undefined`).
-`update` adopts the in-flight result, so it does **not** abort the read.
+immediately — the updater runs during the call; pending entries chain the updater
+onto the in-flight promise; rejected or missing entries are left unchanged
+(`update` returns `undefined`).
+`update` adopts the in-flight result, so it does **not** abort the read. An
+updater that throws or rejects is skipped: updates queued behind it run on the
+value it was given, and if it was the last one the key keeps that value, with the
+failure as [`error`](#lanereadt).
+
+An updater that leaves a fulfilled value as it was writes nothing: no reader is
+notified, an `error` stays, and the value is as old as before. "As it was" goes by
+content, so `list.filter(…)` that removes nothing counts, and `updateAll` over a
+whole family only disturbs the entries it changed. Return a new object for a
+change; one made in place and handed back looks like no change at all. An updater
+that returns a promise is always a write, since the result is not known in time.
 
 ```ts
 type LaneUpdater<T> = (current: T, entry: LaneEntryInfo) => T | Promise<T>;
@@ -1741,8 +1755,9 @@ type LaneUpdater<T> = (current: T, entry: LaneEntryInfo) => T | Promise<T>;
 lane.update<Task>(["task", id], (task) => ({ ...task, done: true }));
 lane.updateAll<Task[]>(["tasks"], (list) => list.filter((t) => t.id !== id));
 
-// Through a typed key, `current` comes from the key — no type argument.
+// Through a typed key or prefix, `current` comes from it — no type argument.
 lane.update(taskKeys.detail(id), (task) => ({ ...task, done: true }));
+lane.updateAll(taskKeys.lists, (list) => list.filter((t) => t.id !== id));
 ```
 
 ### `remove` / `removeAll`
@@ -2062,6 +2077,13 @@ adds an ask for a payload already in flight.
   still treat the data as old and retry. Only a load with nothing to serve — no
   previous value, and no [`fallback`](#fallback--what-a-read-serves-when-its-load-fails)
   that returned one — rejects the promise and reaches the Error Boundary.
+- **A failed write keeps what it replaced.** When a `set(key, promise)` or an
+  `update` fails, the key goes back to the read the write took the place of, with
+  the failure as `error`. That includes an earlier write that was still in flight,
+  so a failed `loadMore` queued behind another keeps the page that arrived. It
+  holds on a [published](#external--a-read-the-owner-publishes) key too, where a
+  failed *load* has nothing to fall back to. A load in flight does not count: the
+  `set` aborted it.
 - **The last fulfilled value.** One value per entry backs both the fallback
   above and the [`current`](#uselaneread) a loader is
   handed. It outlives invalidation (which clears the cached promise, not the

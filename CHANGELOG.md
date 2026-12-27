@@ -6,6 +6,12 @@ All notable changes to `use-lane` are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- **`updateAll` takes a typed prefix.** `laneKey<Task[]>(["tasks"])` says what every
+  key under the prefix holds, and `updateAll` now checks its updater against that.
+  Passing a typed key with an updater for another type is a type error.
+
 ### Fixed
 
 - **A reader suspended on its first load no longer waits for a load its key has
@@ -18,6 +24,26 @@ All notable changes to `use-lane` are documented here. The format is based on
   rejects with the abort when there is none, which React turns into a fresh read
   of the key. Loads that `update` chained onto, and promises passed to `set`, are
   covered too.
+
+- **A failed write keeps the value it replaced.** When a `set(key, promise)` or an
+  `update` failed, the key went back to its last fulfilled value, which is not
+  always what it was holding:
+
+  - On an `external` key there is none, so a failed `loadMore` or save sent a
+    list that was on screen to the Error Boundary. It now keeps the publication,
+    with the failure as `error`.
+  - In a run of writes, an earlier one that had succeeded was lost with the later
+    one that failed: two `loadMore` calls whose second failed dropped the page the
+    first had brought. It is now kept.
+  - An updater that failed also rejected every `update` queued behind it. Those
+    now run on the value before it.
+
+- **An `update` that changes nothing no longer counts as a write.** An `updateAll`
+  over a family of lists made readers of the lists it left alone pending, cleared
+  the `error` beside their data, and marked old data as fresh, so the next stale
+  refetch was skipped. An updater whose result equals the value it was given is
+  now a no-op on a settled key. One that changes the value in place and returns it
+  is too; return a new object.
 
 - **A reader waiting on an `external` key is no longer stranded when the wait is
   invalidated or removed.** The abandoned wait never settled, so the publication
@@ -35,11 +61,23 @@ All notable changes to `use-lane` are documented here. The format is based on
   of that write, as before, but is no longer the same object readers of the key
   hold.
 
-- Raised the `store without React (design guard)` size budget from 2.93 kB to
-  3.01 kB, measured 2.99 kB. `external` had this mechanism to itself; it now lives
-  in the store for every read, and the `external`-only version is gone, so
-  importing everything still measures 5.94 kB. `LaneProvider` + `useLane` goes
-  from 4.37 kB to 4.45 kB, inside its unchanged budget.
+- `update` / `updateAll` run the updater during the call when the key is settled,
+  instead of a microtask later. If it returns a value rather than a promise, the
+  key holds the result as soon as the call returns.
+
+- Raised the size budgets: `store without React (design guard)` from 2.93 kB to
+  3.2 kB (measured 3.18 kB), `LaneProvider` + `useLane` from 4.45 kB to 4.7 kB
+  (4.63 kB), everything from 6.01 kB to 6.2 kB (6.13 kB). The first three
+  fixes above account for the growth.
+
+### Documentation
+
+- **Three mistakes added to the guide**: reads in one component that wait for each
+  other, publishing overlapping saves in the order they arrive, and
+  `onlyIf: "settled"` after a mutation.
+
+- The README's size figures were out of date. `LaneProvider` + `useLane` is 4.6 kB,
+  not 3.8 kB, and everything is 6.1 kB, not 5.4 kB.
 
 ## [0.10.0] - 2026-11-27
 

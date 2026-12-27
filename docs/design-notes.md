@@ -33,15 +33,19 @@ not in an external store read during render. That single choice is what makes
 updates transition-native: when an entry is invalidated, set, or refetched, the
 hook swaps the promise inside `startTransition`, so React keeps rendering the
 last value until the next one resolves, then commits. The previous screen stays
-mounted and interactive — no fallback flash, no tearing.
+mounted and interactive, with no fallback flash. Readers of one key converge
+together; [Cross-reader consistency](./consistency.md) has the one arrangement
+where they can disagree.
 
 Because the data lives in React state, this is not a bespoke `keepPreviousData`
 flag like a query cache needs; it is the same transition model the rest of the
 app already uses. Callers compose it directly: wrap a filter change in
 `startTransition`, or derive the key and loader from a `useDeferredValue` input,
 and deferred behavior falls out for free. Background revalidations (focus, mount,
-polling, reconnect) run on a separate transition surfaced as `isBackgroundPending`,
-so automatic refreshes use a different pending channel from an interaction.
+polling, reconnect) are surfaced separately as `isBackgroundPending`, so automatic
+refreshes use a different pending channel from an interaction. Only the flag is
+separate: React still commits them [together with any other pending
+transition](./consistency.md#what-holds).
 Mount revalidation defers the entire invalidation to a separate task: React's
 popstate synchronous attempt can otherwise commit a fallback even for work
 scheduled in a transition. Delaying only the promise update leaves the cache
@@ -338,6 +342,14 @@ that never succeeds at all — which is also the argument against writing this a
 `try` / `catch` in the loader, where a substitute *is* a success and takes all
 three with it.
 
+A failed *write* is a different event with the same ending. It says nothing about
+the value on screen, only that the change did not happen, so the key keeps what
+the write replaced rather than the last fulfilled value. Usually those are the same
+thing. They differ on a published key, which holds no last fulfilled value, and in
+a run of writes, where an earlier one may have landed without ever being what the
+key held. A publication that fails is not a write in this sense: it is the owner's
+current answer, and the owner's failure to report.
+
 Carrying the error in the resolved value (rather than exposing it as a separate
 field on the hook result) is what makes this consistent: the promise is a single
 React-state snapshot, and `use()` is the only read path, so `data` and
@@ -552,10 +564,10 @@ promises that settle late are ignored by comparing cache-object identity.
 whole rather than shaken statement-by-statement out of a shared bundle. Two
 numbers follow from that, and they are the ones `size-limit` holds in CI —
 minified, Brotli-compressed, `react` / `react-dom` external. The typical
-`LaneProvider` + `useLane` import is about **4.45 kB**, and importing *every*
-export is about **5.94 kB**. The corresponding budgets are 4.45 / 6.01 kB. The
-store-only guard is 3.01 kB; ending a displaced read for its readers is what last
-moved it.
+`LaneProvider` + `useLane` import is about **4.63 kB**, and importing *every*
+export is about **6.13 kB**. The corresponding budgets are 4.7 / 6.2 kB, and the
+store-only guard is 3.2 kB; keeping what a failed write replaced is what last
+moved them.
 
 ## Design bias
 

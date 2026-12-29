@@ -237,10 +237,10 @@ freshness policy they follow:
   one publication per region, each behind its own Suspense boundary, so the
   route streams rather than waiting on its slowest read — and then converges
   both ways: creating something calls an action and reads again, while editing a
-  task calls the API from the browser, `set`s what came back, patches the row in
-  place, and sets the counters from the response too — the write recomputes them
-  server-side, so an inline edit costs one round trip and no rerender at all.
-  Optimistic UI covers the round trip.
+  task calls the API from the browser. The demo [compares `updatedAt`](./common-mistakes.md#publishing-responses-in-the-order-they-arrive)
+  in the detail and each list row so a late response cannot undo a newer edit.
+  The server returns the counters in that same response. Optimistic UI covers
+  the single round trip.
 - **Browser-owned:** `/lane-spa` and `/react-query` ship no workspace data in
   SSR. Browser loaders fetch every key, mutation results patch the entries they
   can determine, and targeted invalidation converges derived data.

@@ -38,7 +38,7 @@ const BOARD_REVALIDATION = {
  * retry, a component above the provider:
  *
  * ```ts
- * lane.set(workspaceReads.task(task.id).key, task);
+ * publishTaskDetail(lane, workspaceReads.task(task.id).key, task);
  * lane.invalidate(workspaceReads.insights().key);
  * ```
  *

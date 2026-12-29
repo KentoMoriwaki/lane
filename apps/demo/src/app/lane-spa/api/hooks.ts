@@ -10,6 +10,7 @@ import type {
 } from "@/server/api";
 import { useLane, useLaneInstance, type Lane } from "use-lane";
 import * as React from "react";
+import { publishTaskDetail, replaceTaskInList } from "@/lib/lane-task";
 import { useWorkspaceCtx } from "@/app/lane-spa/workspace/workspace-provider";
 import {
   addTaskLabel,
@@ -24,7 +25,6 @@ import type { TaskFilters } from "./endpoints";
 import { workspaceReads } from "./lane-reads";
 import {
   insertTaskIntoMatchingList,
-  replaceTaskInList,
   type TaskCacheStrategy,
   taskCacheStrategies,
   taskFiltersFromEntry,
@@ -216,7 +216,7 @@ function publishTask(
   task: Task,
   strategy: TaskCacheStrategy,
 ) {
-  lane.set(workspaceReads.task(task.id).key, task);
+  publishTaskDetail(lane, workspaceReads.task(task.id).key, task);
   lane.updateAll<Task[]>(
     (entry) => {
       const filters = taskFiltersFromEntry(entry);

@@ -6,6 +6,13 @@ All notable changes to `use-lane` are documented here. The format is based on
 
 ## [Unreleased]
 
+### Documentation
+
+- [When different keys update together](docs/consistency.md#when-different-keys-update-together)
+  now distinguishes React 19.2 from 19.3. A list and count refreshed by one
+  focus event still appear together. On 19.3, a later independent transition
+  can finish while that refresh is pending.
+
 ## [0.11.0] - 2026-12-27
 
 ### Added

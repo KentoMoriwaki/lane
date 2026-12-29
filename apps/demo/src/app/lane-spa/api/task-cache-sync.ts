@@ -64,10 +64,6 @@ export const taskCacheStrategies = {
   },
 } satisfies Record<string, TaskCacheStrategy>;
 
-export function replaceTaskInList(tasks: Task[], task: Task): Task[] {
-  return tasks.map((item) => (item.id === task.id ? task : item));
-}
-
 export function insertTaskIntoMatchingList(
   tasks: Task[],
   task: Task,

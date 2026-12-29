@@ -19,6 +19,7 @@ import {
   type Lane,
 } from "use-lane";
 import * as React from "react";
+import { publishTaskDetail, replaceTaskInList } from "@/lib/lane-task";
 import { useWorkspaceCtx } from "@/app/lane/workspace/workspace-provider";
 import {
   createLabelAction,
@@ -123,22 +124,15 @@ export function useInsights() {
  * an intercepted navigation and for a hard-loaded task URL — so nothing here
  * asks the route to render.
  *
- * - `set(task(id))` — the entity that came back, in place, no round trip;
- * - `updateAll(["tasks"])` — the same row patched inside every list holding it,
- *   in whichever *page* holds it and at the index it already occupies.
- *   Membership is not recomputed here: a task that no longer matches a filter
- *   keeps its place until the next publication sorts it out, which is the whole
- *   reason a row never jumps under the cursor. No publication follows this
- *   edit, so the pages the browser loaded stay exactly as they were — nothing
- *   lands on page 1 for the depth to survive;
- * - `set(insights())` and `set(projectCounts())` — the two counts, from the
- *   same response. They are derived from the tasks table and the client cannot
- *   compute them; the *server* can, and it just did, at the moment it knew
- *   they had moved. The strip and the sidebar take the new numbers the way the
- *   row takes its new status — as a value that arrived, not as a reason to read.
+ * - `update(task(id))` keeps the newer task by `updatedAt`. A row edit
+ *   can be the first value for the detail, so we seed a missing key with `set`.
+ * - `updateAll(["tasks"])` checks each copy independently, on every page.
+ *   A row stays at its current index even if it no longer matches the filter.
+ *   The next route publication decides membership and order.
+ * - `set(insights())` and `set(projectCounts())` publish the counts from
+ *   the same response unless the detail already holds a newer task.
  *
- * That is the whole of it: one `PATCH`, four writes, zero reads. `invalidate`
- * would mean *read again*, and there is nothing left to read.
+ * One `PATCH` covers all four writes without a follow-up read.
  *
  * A note on getting *into* the panel: it opens by `<Link>`, on purpose. Browser
  * back and forward into an intercepted URL always re-suspend, because the RSC
@@ -162,7 +156,7 @@ export function useUpdateTask(taskId: string) {
   return React.useCallback(
     async (input: UpdateTaskInput): Promise<Task> => {
       const result = await updateTask(ctx, taskId, input);
-      convergeOnTask(lane, result);
+      await convergeOnTask(lane, result);
 
       return result.task;
     },
@@ -197,7 +191,7 @@ export function useAddTaskLabel(taskId: string) {
   return React.useCallback(
     async (label: TeamLabel): Promise<Task> => {
       const result = await addTaskLabel(ctx, taskId, label.id);
-      convergeOnTask(lane, result);
+      await convergeOnTask(lane, result);
 
       return result.task;
     },
@@ -212,7 +206,7 @@ export function useRemoveTaskLabel(taskId: string) {
   return React.useCallback(
     async (labelId: string): Promise<Task> => {
       const result = await removeTaskLabel(ctx, taskId, labelId);
-      convergeOnTask(lane, result);
+      await convergeOnTask(lane, result);
 
       return result.task;
     },
@@ -255,27 +249,15 @@ export function useCreateProject() {
   );
 }
 
-/**
- * What a confirmed task write does to the lane. One response, four sentences:
- * this is the task, this is what the lists holding it should do about it, and
- * these are the two numbers it moved.
- *
- * Three of the four are `set`, and that is the shape of the claim: **the server
- * said what changed, so nobody has to ask.** The response was computed by the
- * handler that did the write, from the same tables a render would read, one
- * moment later — reading it back would produce the same numbers at the cost of
- * a round trip and a rerender of a screen that is already right.
- *
- * The list keeps the row at its current index while it is being edited. The
- * next route publication remains responsible for re-evaluating membership and
- * order from the server's full data set.
- */
-function convergeOnTask(lane: Lane, result: TaskMutationResult) {
+async function convergeOnTask(lane: Lane, result: TaskMutationResult) {
   const { task, insights, projectCounts } = result;
-
-  lane.set(workspaceReads.task(task.id).key, task);
-
+  const detail = publishTaskDetail(lane, workspaceReads.task(task.id).key, task);
   lane.updateAll<TaskList>(["tasks"], (list) => withRowPatched(list, task));
+
+  // A late response for this task should not roll back its counters either.
+  // The task timestamp only orders saves of the same task.
+  const { data } = await detail;
+  if (data.updatedAt > task.updatedAt) return;
 
   lane.set(workspaceReads.insights().key, insights);
   lane.set(workspaceReads.projectCounts().key, projectCounts);
@@ -302,37 +284,28 @@ type TaskList = InfiniteLaneValue<TaskPage, string | null>;
  * single-page version made (an edit never moves a row) extended one dimension.
  */
 function withRowPatched(list: TaskList, task: Task): TaskList {
-  return withPagesHolding(list, task.id, (items) =>
-    items.map((row) => (row.id === task.id ? task : row)),
-  );
+  return rewritePages(list, (items) => replaceTaskInList(items, task));
 }
 
 function withoutRow(list: TaskList, taskId: string): TaskList {
-  return withPagesHolding(list, taskId, (items) =>
-    items.filter((row) => row.id !== taskId),
+  return rewritePages(list, (items) =>
+    items.some((row) => row.id === taskId)
+      ? items.filter((row) => row.id !== taskId)
+      : items,
   );
 }
 
-/**
- * Pages, plural: each was cut when it was fetched, so a row that moved between
- * two fetches is on both.
- */
-function withPagesHolding(
+// A row that moved between two fetches can occur on both pages.
+function rewritePages(
   list: TaskList,
-  taskId: string,
   rewrite: (items: Task[]) => Task[],
 ): TaskList {
-  const holds = (page: TaskPage) =>
-    page.items.some((row) => row.id === taskId);
-
-  if (!list.pages.some(holds)) {
-    return list;
-  }
-
-  return {
-    ...list,
-    pages: list.pages.map((page) =>
-      holds(page) ? { ...page, items: rewrite(page.items) } : page,
-    ),
-  };
+  let changed = false;
+  const pages = list.pages.map((page) => {
+    const items = rewrite(page.items);
+    if (items === page.items) return page;
+    changed = true;
+    return { ...page, items };
+  });
+  return changed ? { ...list, pages } : list;
 }

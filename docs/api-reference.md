@@ -1378,11 +1378,13 @@ Why each piece matters:
   fallback. The transition keeps the current UI until ready; drive a loading
   affordance off `isPending`.
 
-With multiple deferred reads, every loader is set unconditionally, so all
-fetches start in parallel on mount; how they *reveal* is set by how you gate the
-`use()` calls. One gate reveals them together (transitions that suspend at the
-same time commit together); staggered gates reveal fast data first. Data you
-don't integrate at all is simpler read in its own `<Suspense>` boundary.
+With multiple deferred reads, set every loader unconditionally so all fetches
+start in parallel on mount. To reveal them together, gate the `use()` calls
+on one `reveal` state change. With separate gates opened in different events,
+[independent transitions](./consistency.md#when-different-keys-update-together)
+can reveal a faster read first on React 19.3. On 19.2 the faster read can
+still wait for the slower one. For data you don't integrate at all, use its
+own `<Suspense>` boundary.
 
 Caveats:
 

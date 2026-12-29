@@ -1,7 +1,7 @@
 # Cross-reader consistency
 
-What two components reading the same key are guaranteed to show each other, and
-the one arrangement where they can disagree.
+When refreshes of different keys appear together, and when two components
+reading the same key can disagree.
 
 Lane keeps each key's promise in `useState` + `useTransition` rather than in a
 `useSyncExternalStore` read during render. That is what makes it
@@ -11,9 +11,38 @@ caveat](./integrations.md#transitions-and-the-backforward-caveat)). The trade is
 that Lane converges readers *after* a commit rather than preventing an
 inconsistent one.
 
-In practice that window is much narrower than "no synchronous consistency"
-suggests, and this page states it exactly, because the difference decides what
-you have to do about it.
+## When different keys update together
+
+**If a list and its count should change together, invalidate both synchronously
+in the same handler.** Each mounted `useLane` reader starts its own transition.
+In one React root, those transitions share the event's transition lane, so
+both previous values stay on screen until the slower read finishes. A single
+focus event that refetches both keys works the same way.
+
+Lane leaves that grouping to React. Overlap alone gives you no guarantee.
+[React 19.3](https://react.dev/blog/2026/09/09/react-19-3#changelog) can commit
+unrelated transitions independently. In React 19.2, a slow refresh can hold up
+even a later transition on another key in the same root.
+
+Here's what Chrome showed with Lane 0.11.0 and two mounted readers in one
+root. We invalidated B first. Each cell shows the screen **after A loads,
+while B is still pending**.
+
+| When you invalidate A | React 19.2.7 | React 19.3.1 |
+| --- | --- | --- |
+| Immediately after B in the same handler | Old A, old B | Old A, old B |
+| In a separate timer 100 ms later | Old A, old B | New A, old B |
+
+Once B loads, both values are new. The timer just separates the events.
+Even on 19.3, updates that join the [same async Action](#announce-pending-at-the-start-of-a-mutation-not-the-end)
+can still wait for each other across events.
+
+`background: true` selects `isBackgroundPending` instead of
+`isInvalidationPending`. Both paths use React transitions and gave the same
+results above. A slow background refresh can also delay a `lane.set` on
+another key or a tab switch in `startTransition` when they share the event.
+On 19.3 either can commit first if started independently in a later event.
+An urgent tab switch can go ahead on either version.
 
 ## What holds
 
@@ -31,16 +60,6 @@ Which transition an update converges through is something only the notification
 knows, so a reader that had to work it out after the fact could report
 `isBackgroundPending` where its siblings report `isInvalidationPending`. None of
 them has to.
-
-**Refreshes that overlap appear together.** React commits all pending transitions
-as one batch, whichever event or component they came from, and a background refresh
-is one of them. A list and a count refreshed on focus change in the same frame, when
-the slower has loaded. The cost is that a slow refresh delays every other
-transition until it is done, such as a `set` on another key or a tab switch in
-`startTransition`. `background: true` changes which pending flag is set, not this.
-Updates outside a transition are not delayed. If one key is too slow to wait for,
-turn off its automatic refetches (`refetchOnFocus`, `refetchOnMount`,
-`refetchOnReconnect`).
 
 **An uncommitted mount is never pinned to a superseded promise.** A suspended
 fiber has not committed, so React re-runs its `useState` initializer on every
@@ -303,9 +322,9 @@ event, not a policy, and every reader of the key sees the same one.
 
 ## Where this is pinned
 
-`packages/lane/src/__tests__/tearing.test.ts` asserts all of the above against a
-log of *committed DOM frames* rather than final state, so a frame that is
-repaired one commit later still fails the test.
+`packages/lane/src/__tests__/tearing.test.ts` checks agreement between readers
+of one key against a log of *committed DOM frames*, so a frame that is repaired
+one commit later still fails the test.
 `transition-entanglement.test.ts` pins the React behavior the pending window
 relies on: a reader invalidated from inside `startTransition(async () => …)`
 joins that transition rather than opening one of its own, and an empty

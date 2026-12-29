@@ -43,9 +43,11 @@ app already uses. Callers compose it directly: wrap a filter change in
 `startTransition`, or derive the key and loader from a `useDeferredValue` input,
 and deferred behavior falls out for free. Background revalidations (focus, mount,
 polling, reconnect) are surfaced separately as `isBackgroundPending`, so automatic
-refreshes use a different pending channel from an interaction. Only the flag is
-separate: React still commits them [together with any other pending
-transition](./consistency.md#what-holds).
+refreshes use a different pending channel from an interaction. React decides
+[when different keys update together](./consistency.md#when-different-keys-update-together).
+Keys refreshed by one focus event still commit together. React 19.3 lets
+unrelated transitions proceed independently where 19.2 could make them wait.
+
 Mount revalidation defers the entire invalidation to a separate task: React's
 popstate synchronous attempt can otherwise commit a fallback even for work
 scheduled in a transition. Delaying only the promise update leaves the cache

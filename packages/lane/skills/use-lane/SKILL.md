@@ -107,10 +107,12 @@ task touches that rule.
   from the read's key and checks `data` against it. Everything seeded becomes
   external — read it with `laneRead<T>({ key, loader: external })` (explicit `T`;
   the spec accepts no `staleTime` / `refetchOn*`, because freshness is the
-  owner's). An external read suspends until the publication arrives; once the key
-  has held a value and lost it, a read asks the owner through the lane's
-  `refresh` and fails with `LaneExternalTimeoutError` after 10s if nothing
-  answers (the entry then keeps no cache, so a retry really retries).
+  owner's). An external read suspends until the owner publishes a value. If the
+  key once held a value and lost it, the read also asks the owner via `refresh`.
+  After 10s without a publication, the read rejects with `LaneExternalTimeoutError`.
+  As with any failed read, Lane keeps the error until you invalidate the key or
+  a value arrives. To retry, call `lane.invalidate(error.key, { onlyIf: "rejected" })`
+  **before resetting the Error Boundary**. A reset alone rethrows the same error.
   `LaneHydration` is not server-specific: a client router's loader data is a
   payload too. Published entries are exempt from `gcTime` — they live as long as
   the publisher's payload or a committed reader keeps them reachable, while the
